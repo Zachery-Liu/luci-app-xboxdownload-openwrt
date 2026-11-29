@@ -41,7 +41,10 @@ APK_SIGNING_KEY=$(cat "$lab/key.pem") sh "$source/package/sign-release.sh" "$APK
 cat > "$root/usr/bin/curl" <<'EOF'
 #!/bin/sh
 while [ "$#" -gt 2 ]; do
-	case "$1" in --output|-O) output=$2 ;; esac
+	case "$1" in
+		--output|-O) output=$2 ;;
+		--progress-meter|--no-progress-meter) printf '%s\n' "$1" >> /tmp/download-meter ;;
+	esac
 	shift
 done
 [ "$1" = "$output" ] || exit 1
@@ -51,6 +54,9 @@ case "$2" in
 	https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/download/v999.0.0/luci-app-xboxdownload-openwrt-999.0.0-r0.apk)
 		cp /tmp/remote.apk "$output" ;;
 	https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/download/v999.0.0/xboxdownload-openwrt-release.pem)
+		[ ! -f /tmp/key-source-unavailable ] || exit 28
+		cp /tmp/remote.pem "$output" ;;
+	https://cdn.jsdelivr.net/gh/Zachery-Liu/luci-app-xboxdownload-openwrt@main/package/xboxdownload-openwrt-release.pem)
 		cp /tmp/remote.pem "$output" ;;
 	*) exit 1 ;;
 esac
@@ -157,11 +163,17 @@ chmod +x "$root$df_path"
 touch "$root/tmp/space-limited"
 chroot "$root" sh /tmp/install.sh > "$lab/install.log"
 grep -Fxq '  [提示] 无法确认可写空间，继续由 apk 安装。' "$lab/install.log"
+grep -Fxq '  [通过] 下载工具 uclient-fetch' "$lab/install.log"
 grep -Fxq "安装完成  $version" "$lab/install.log"
 rm -f "$root/tmp/space-limited"
+cp "$root/bin/uclient-fetch" "$root/usr/bin/curl"
+touch "$root/tmp/key-source-unavailable"
 chroot "$root" sh /tmp/install.sh > "$lab/install.log"
 cat "$lab/install.log"
-grep -Fxq '  [通过] 下载工具 uclient-fetch' "$lab/install.log"
+grep -Fxq '  [通过] 下载工具 curl' "$lab/install.log"
+grep -Fxq '  [提示] Release 公钥下载失败，尝试 jsDelivr。' "$lab/install.log"
+printf '%s\n' --no-progress-meter --no-progress-meter --no-progress-meter --progress-meter > "$lab/expected-meter"
+cmp "$lab/expected-meter" "$root/tmp/download-meter"
 grep -Fxq '  [通过] APK 项目签名' "$lab/install.log"
 grep -Fq '  [通过] 可写分区剩余 1048576 KiB' "$lab/install.log"
 grep -Fxq '[5/5] 安装 APK' "$lab/install.log"

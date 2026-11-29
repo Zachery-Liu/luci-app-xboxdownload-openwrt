@@ -10,23 +10,39 @@ step() {
 	printf '\n[%s] %s\n' "$1" "$stage"
 }
 
+status_label() {
+	if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
+		printf '\033[%sm%s\033[0m' "$1" "$2"
+	else
+		printf '%s' "$2"
+	fi
+}
+
 passed() {
-	printf '  [通过] %s\n' "$*"
+	printf '  '
+	status_label 32 '[通过]'
+	printf ' %s\n' "$*"
 }
 
 fail() {
-	printf '\n[安装失败 · %s]\n%s\n' "$stage" "$*" >&2
-	separator >&2
+	{
+		printf '\n'
+		status_label 31 "[安装失败 · $stage]"
+		printf '\n%s\n' "$*"
+		separator
+	} >&2
 	exit 1
 }
 
 download() (
-	# OpenWrt includes uclient-fetch on devices without curl.
 	ulimit -f 4096
 	if [ "$downloader" = curl ]; then
-		curl -q --fail --silent --show-error --location --max-redirs 5 \
+		meter=--no-progress-meter
+		timeout=15
+		case "$1" in *.apk) meter=--progress-meter; timeout=90 ;; esac
+		curl -q --fail "$meter" --show-error --location --max-redirs 5 \
 			--proto '=https' --proto-redir '=https' --connect-timeout 8 \
-			--max-time 90 --output "$1" "$2"
+			--max-time "$timeout" --output "$1" "$2"
 	else
 		uclient-fetch --timeout=30 -O "$1" "$2"
 	fi
@@ -112,9 +128,14 @@ install_main() {
 	step 3/5 "下载并校验发布文件 $version"
 	base="$project_url/releases/download/$tag"
 	artifact="$work/$file"
-	download "$work/keys/$key" "$base/$key" || fail '公钥下载失败。'
+	if ! download "$work/keys/$key" "$base/$key"; then
+		printf '%s\n' '  [提示] Release 公钥下载失败，尝试 jsDelivr。'
+		download "$work/keys/$key" "https://cdn.jsdelivr.net/gh/$repo@main/package/$key" ||
+			fail '公钥下载失败。'
+	fi
 	hash_matches "$work/keys/$key" "$key_hash" || fail '项目公钥的 SHA-256 不匹配。'
 	passed '项目公钥 SHA-256'
+	printf '  正在下载 %s\n' "$file"
 	download "$artifact" "$base/$file" || fail 'APK 下载失败。'
 	hash_matches "$artifact" "$checksum" || fail 'APK 的 SHA-256 校验失败。'
 	passed 'APK 文件 SHA-256'
