@@ -57,12 +57,11 @@ sh "$installer"
 
 **jsDelivr 备用入口**
 
-GitHub Raw 访问失败时，可以通过 jsDelivr 下载固定提交中的安装脚本。命令会先校验脚本的 SHA-256，再执行。安装包和公钥仍从 GitHub Release 下载。
+GitHub Raw 访问失败时，可以通过 jsDelivr 下载 `main` 分支的安装脚本。分支链接有缓存，脚本刚更新时优先使用上面的 GitHub Raw 命令。安装包和公钥仍从 GitHub Release 下载，APK 仍会验签。
 
 ```sh
 installer=$(mktemp /tmp/xboxdownload-installer.XXXXXX) &&
-curl -fsSL -o "$installer" https://cdn.jsdelivr.net/gh/Zachery-Liu/luci-app-xboxdownload-openwrt@e3011026f18c3aa5c22c30f8b0f1f21bd8849b51/install.sh &&
-printf '%s  %s\n' 'ac1258082ab097d5d6c79d43241b7d79fea28ac50223b42aaa05043ab6f9bfec' "$installer" | sha256sum -c - &&
+curl -fsSL -o "$installer" https://cdn.jsdelivr.net/gh/Zachery-Liu/luci-app-xboxdownload-openwrt@main/install.sh &&
 sh "$installer"
 ```
 
