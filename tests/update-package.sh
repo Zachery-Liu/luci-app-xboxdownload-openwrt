@@ -154,15 +154,17 @@ rm -f "$root$df_path"
 cat > "$root$df_path" <<'EOF'
 #!/bin/sh
 [ "$*" = '-Pk /overlay/upper' ] || exit 1
-available=1048576
-[ ! -f /tmp/space-limited ] || available=0
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
-printf 'overlay 1048576 0 %s 0%% /overlay\n' "$available"
+if [ -f /tmp/space-limited ]; then
+	printf '/dev/ubi0_2 35320 33772 0 100%% /overlay\n'
+else
+	printf 'overlay 1048576 0 1048576 0%% /overlay\n'
+fi
 EOF
 chmod +x "$root$df_path"
 touch "$root/tmp/space-limited"
 chroot "$root" sh /tmp/install.sh > "$lab/install.log"
-grep -Fxq '  [提示] 无法确认可写空间，继续由 apk 安装。' "$lab/install.log"
+grep -Fxq '  [提示] 可写分区报告剩余 0 KiB，由 apk 尝试安装。' "$lab/install.log"
 grep -Fxq '  [通过] 下载工具 uclient-fetch' "$lab/install.log"
 grep -Fxq "安装完成  $version" "$lab/install.log"
 rm -f "$root/tmp/space-limited"

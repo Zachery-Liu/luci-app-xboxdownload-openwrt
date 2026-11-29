@@ -162,8 +162,12 @@ install_main() {
 	space_path=/
 	[ ! -d /overlay/upper ] || space_path=/overlay/upper
 	free_kib=$(df -Pk "$space_path" 2>/dev/null | awk 'NR == 2 && $NF != "/rom" && $4 ~ /^[0-9]+$/ { print $4 }')
-	if [ -z "$needed_bytes" ] || [ "${free_kib:-0}" -eq 0 ]; then
+	if [ -z "$free_kib" ]; then
 		printf '%s\n' '  [提示] 无法确认可写空间，继续由 apk 安装。'
+	elif [ "$free_kib" -eq 0 ]; then
+		printf '%s\n' '  [提示] 可写分区报告剩余 0 KiB，由 apk 尝试安装。'
+	elif [ -z "$needed_bytes" ]; then
+		passed "可写分区剩余 $free_kib KiB"
 	else
 		needed_kib=$(((needed_bytes + 1023) / 1024))
 		if [ "$needed_kib" -gt "$free_kib" ]; then
