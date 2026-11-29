@@ -42,6 +42,68 @@
 	margin: .875rem 1rem;
 }
 
+.xb-app .xb-release-notes {
+	min-width: 0;
+	padding: .875rem 1rem;
+	line-height: 1.55;
+	overflow-wrap: anywhere;
+}
+
+.xb-app .xb-release-notes > * {
+	margin: 0 0 .75rem;
+}
+
+.xb-app .xb-release-notes > :last-child {
+	margin-bottom: 0;
+}
+
+.xb-app .xb-release-notes > :is(p, h4, h5, h6) {
+	padding: 0;
+}
+
+.xb-app .xb-release-notes > :is(h4, h5, h6) {
+	color: inherit;
+	font-weight: 600;
+	font-size: 1em;
+}
+
+.xb-app .xb-release-notes > h4 {
+	font-size: 1.125em;
+}
+
+.xb-app .xb-release-notes :is(ul, ol) {
+	padding-inline-start: 1.5em;
+}
+
+.xb-app .xb-release-notes ul > li {
+	list-style: disc outside;
+}
+
+.xb-app .xb-release-notes ol > li {
+	list-style: decimal outside;
+}
+
+.xb-app .xb-release-notes pre {
+	max-width: 100%;
+	padding: .75rem;
+	background: color-mix(in srgb, currentColor 7%, transparent);
+	border-radius: .25rem;
+	overflow-x: auto;
+	white-space: pre;
+}
+
+.xb-app .xb-release-notes code {
+	background: color-mix(in srgb, currentColor 7%, transparent);
+	color: inherit;
+	font-family: ui-monospace, monospace;
+}
+
+.xb-app .xb-release-notes pre code {
+	padding: 0;
+	background: none;
+	white-space: inherit;
+}
+
 #view:has(> .xb-app .xb-about:not([hidden])) > .cbi-page-actions {
 	display: none;
 }

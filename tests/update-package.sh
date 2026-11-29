@@ -147,27 +147,9 @@ fi
 grep -Fq 'APK 签名验证失败' "$lab/install.log"
 [ ! -e "$trusted_key" ]
 release "$lab/$filename" "$(sha256sum "$lab/$filename" | cut -d ' ' -f1)"
-# The isolated rootfs has no mount table. Exercise its writable overlay and a zero reading.
-mkdir -p "$root/overlay/upper"
-df_path=$(chroot "$root" sh -c 'command -v df')
-rm -f "$root$df_path"
-cat > "$root$df_path" <<'EOF'
-#!/bin/sh
-[ "$*" = '-Pk /overlay/upper' ] || exit 1
-printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
-if [ -f /tmp/space-limited ]; then
-	printf '/dev/ubi0_2 35320 33772 0 100%% /overlay\n'
-else
-	printf 'overlay 1048576 0 1048576 0%% /overlay\n'
-fi
-EOF
-chmod +x "$root$df_path"
-touch "$root/tmp/space-limited"
 chroot "$root" sh /tmp/install.sh > "$lab/install.log"
-grep -Fxq '  [提示] 可写分区报告剩余 0 KiB，由 apk 尝试安装。' "$lab/install.log"
 grep -Fxq '  [通过] 下载工具 uclient-fetch' "$lab/install.log"
 grep -Fxq "安装完成  $version" "$lab/install.log"
-rm -f "$root/tmp/space-limited"
 cp "$root/bin/uclient-fetch" "$root/usr/bin/curl"
 touch "$root/tmp/key-source-unavailable"
 chroot "$root" sh /tmp/install.sh > "$lab/install.log"
@@ -177,7 +159,6 @@ grep -Fxq '  [提示] Release 公钥下载失败，尝试 jsDelivr。' "$lab/ins
 printf '%s\n' --no-progress-meter --no-progress-meter --no-progress-meter --progress-meter > "$lab/expected-meter"
 cmp "$lab/expected-meter" "$root/tmp/download-meter"
 grep -Fxq '  [通过] APK 项目签名' "$lab/install.log"
-grep -Fq '  [通过] 可写分区剩余 1048576 KiB' "$lab/install.log"
 grep -Fxq '[5/5] 安装 APK' "$lab/install.log"
 grep -Fxq "安装完成  $version" "$lab/install.log"
 cmp "$trusted_key" "$fixture_key"

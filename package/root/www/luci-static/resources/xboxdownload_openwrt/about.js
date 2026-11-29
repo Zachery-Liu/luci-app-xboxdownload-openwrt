@@ -51,23 +51,86 @@ function showTime(element, timestamp, unavailable) {
 	}
 }
 
-async function renderOutput(name, title, label, initial, monospace = false) {
-	const map = new form.JSONMap({ [name]: { output: initial } });
-	const section = map.section(form.NamedSection, name, name, title);
+function markdownInline(text) {
+	const pattern = /\\(?<escaped>[\\`*_{}\[\]()#+.!<>~-])|`(?<code>[^`\n]+)`|(?<image>!)?\[(?<label>[^\[\]\n]+)\]\(<?(?<url>[^\s<>()]+)>?\)|\*\*(?<strong>[^*\n]+)\*\*|\*(?<emphasis>[^*\n]+)\*/g;
+	const nodes = [];
+	let offset = 0;
+	// LuCI's E() treats scalar children as HTML. Arrays keep release text inert.
+	for (const match of text.matchAll(pattern)) {
+		const { escaped, code, image, label, url, strong, emphasis } = match.groups;
+		nodes.push(text.slice(offset, match.index));
+		if (escaped) nodes.push(escaped);
+		else if (code) nodes.push(E('code', {}, [code]));
+		else if (label) nodes.push(!image && /^https?:\/\//i.test(url) ? link(url, [label]) : label);
+		else if (strong) nodes.push(E('strong', {}, [strong]));
+		else nodes.push(E('em', {}, [emphasis]));
+		offset = match.index + match[0].length;
+	}
+	nodes.push(text.slice(offset));
+	return nodes;
+}
+
+function renderMarkdown(text) {
+	const fragment = document.createDocumentFragment();
+	const lines = text.split(/\r?\n/);
+	let paragraph = [];
+	let list = null;
+	function flushParagraph() {
+		if (paragraph.length) fragment.append(E('p', {}, markdownInline(paragraph.join(' '))));
+		paragraph = [];
+	}
+	for (let index = 0; index < lines.length; index++) {
+		const line = lines[index];
+		const fence = line.match(/^ {0,3}(`{3,}|~{3,})/);
+		const heading = line.match(/^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/);
+		const item = line.match(/^ {0,3}(?:[-+*]|(\d{1,9})[.)])[ \t]+(.+)$/);
+		if (line.trim() && !fence && !heading && !item) {
+			list = null;
+			paragraph.push(line.trim());
+			continue;
+		}
+		flushParagraph();
+		if (item) {
+			const tag = item[1] ? 'OL' : 'UL';
+			if (list?.tagName !== tag) {
+				list = E(tag, { start: item[1] });
+				fragment.append(list);
+			}
+			list.append(E('li', {}, markdownInline(item[2])));
+			continue;
+		}
+		list = null;
+		if (fence) {
+			const end = new RegExp('^ {0,3}' + fence[1][0] + '{' + fence[1].length + ',}[ \\t]*$');
+			const code = [];
+			while (++index < lines.length && !end.test(lines[index])) code.push(lines[index]);
+			fragment.append(E('pre', {}, [E('code', {}, [code.join('\n')])]));
+		} else if (heading) {
+			const level = Math.min(6, Math.max(4, heading[1].length + 2));
+			fragment.append(E('h' + level, {}, markdownInline(heading[2])));
+		}
+	}
+	flushParagraph();
+	return fragment;
+}
+
+async function renderLog() {
+	const map = new form.JSONMap({ 'update-log': { output: '等待安装输出…' } });
+	const section = map.section(form.NamedSection, 'update-log', 'update-log', '更新日志');
 	const field = section.option(form.TextValue, 'output');
 	field.readonly = true;
 	field.rows = 7;
 	field.wrap = true;
-	field.monospace = monospace;
+	field.monospace = true;
 	const panel = await map.render();
-	panel.id = 'cbi-xboxdownload-' + name;
+	panel.id = 'cbi-xboxdownload-update-log';
 	panel.classList.add('xb-about-output');
 	panel.hidden = true;
 	const region = panel.querySelector('.cbi-section');
 	region.setAttribute('role', 'region');
-	region.setAttribute('aria-label', title);
+	region.setAttribute('aria-label', '更新日志');
 	const textarea = panel.querySelector('textarea');
-	textarea.setAttribute('aria-label', label);
+	textarea.setAttribute('aria-label', '安装输出');
 	return { panel, textarea };
 }
 
@@ -82,9 +145,11 @@ return baseclass.extend({
 		const check = button('检查更新', 'action');
 		const install = button('安装更新', 'apply');
 		const reload = button('刷新页面', 'action');
-		const [{ panel: releaseNotes, textarea: notes }, { panel: logs, textarea: output }] = await Promise.all([
-			renderOutput('release-notes', '更新说明', '说明正文', ''),
-			renderOutput('update-log', '更新日志', '安装输出', '等待安装输出…', true)
+		const { panel: logs, textarea: output } = await renderLog();
+		const notes = E('div', { class: 'xb-release-notes' });
+		const releaseNotes = E('section', { class: 'cbi-section', 'aria-labelledby': 'xb-release-notes-title', hidden: true }, [
+			E('h3', { id: 'xb-release-notes-title' }, '更新说明'),
+			notes
 		]);
 		const pane = E('div', { class: 'xb-about' }, [
 			E('section', { class: 'cbi-section' }, [
@@ -93,6 +158,7 @@ return baseclass.extend({
 					E('div', { class: 'xb-about-project' }, [
 						E('h2', { class: 'xb-about-name' }, 'Xbox 下载助手（OpenWrt）'),
 						E('div', {}, ['作者 ', link(authorProfile, 'Zachery Liu')]),
+						E('div', {}, ['许可证 ', link(project + '/blob/main/LICENSE', 'AGPL-3.0-only')]),
 						link(project, project)
 					])
 				])
@@ -181,7 +247,7 @@ return baseclass.extend({
 				if (result.error) throw new Error(result.error);
 				release = result;
 				latest.replaceChildren(link(project + '/releases/tag/' + encodeURIComponent(result.tag), result.latest));
-				notes.value = result.notes?.trim() || '该版本暂无更新说明。';
+				notes.replaceChildren(renderMarkdown(result.notes?.trim() || '该版本暂无更新说明。'));
 				releaseNotes.hidden = false;
 				showMessage(result.available ? '发现可安装的更新。' : '当前版本已是最新。');
 			} catch (error) {

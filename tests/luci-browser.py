@@ -44,6 +44,15 @@ hints = {
     '02:00:00:00:00:55': {'name': '书房电脑', 'ipaddrs': ['192.168.1.155'], 'ip6addrs': ['fe80::55']},
     '02:00:00:00:00:59': {'name': '仅 IPv4', 'ipaddrs': ['192.168.1.159'], 'ip6addrs': []}
 }
+install_command = ('curl -fsSL https://raw.githubusercontent.com/Zachery-Liu/'
+                   'luci-app-xboxdownload-openwrt/main/install.sh && sh "$installer"')
+release_notes = (
+    '## 更新内容\n\n- **修复示例** <b>原文</b>\n- 支持 `apk`\n\n'
+    '[发布页](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases) '
+    '[不安全链接](javascript:alert%281%29)\n\n'
+    '<img src="/unexpected" onerror="window.notesExecuted=true">\n\n'
+    f'```sh\n{install_command}\n```'
+)
 
 def configure_reply(state, call, requests):
     import json
@@ -71,7 +80,7 @@ def configure_reply(state, call, requests):
     elif method == 'update_check':
         state['_checked_at'] = 1700000030
         data = {'current': '1.2.0-r0', 'latest': '1.2.1-r0', 'tag': 'v1.2.1', 'available': True,
-                'checked_at': state['_checked_at'], 'notes': '## 更新内容\n- 修复示例 <b>原文</b>'}
+                'checked_at': state['_checked_at'], 'notes': release_notes}
     elif method == 'update_start':
         state.setdefault('_updates', []).append(args['version'])
         state['_update_stages'] = ['installing', 'reconnecting']
@@ -241,6 +250,7 @@ def check_about(browser, theme):
     loads = []
     serve_luci(page, theme, state, [], loads)
     page.goto(base_url + '/service')
+    expect(page.locator('.xb-app')).to_be_visible()
     page.locator('#tabmenu').get_by_role('link', name='关于', exact=True).click()
     about = page.locator('.xb-about')
     project = 'https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt'
@@ -249,6 +259,7 @@ def check_about(browser, theme):
     timestamps = about.locator('time')
     expect(about.get_by_role('heading', name='Xbox 下载助手（OpenWrt）')).to_be_visible()
     expect(about.get_by_role('link', name='Zachery Liu')).to_have_attribute('href', 'https://github.com/Zachery-Liu')
+    expect(about.get_by_role('link', name='AGPL-3.0-only')).to_have_attribute('href', project + '/blob/main/LICENSE')
     expect(about.get_by_role('link', name=project, exact=True)).to_have_attribute('href', project)
     expect(about.get_by_text('1.2.0-r0', exact=True)).to_be_visible()
     expect(timestamps.nth(0)).to_have_attribute('datetime', '2023-11-14T22:13:20.000Z')
@@ -261,9 +272,15 @@ def check_about(browser, theme):
     expect(about.get_by_role('link', name='1.2.1-r0')).to_be_visible()
     expect(timestamps.nth(1)).to_have_attribute('datetime', '2023-11-14T22:13:50.000Z')
     expect(notes.get_by_role('heading', name='更新说明')).to_be_visible()
-    notes_body = notes.get_by_role('textbox', name='说明正文')
-    expect(notes_body).to_have_value('## 更新内容\n- 修复示例 <b>原文</b>')
-    expect(notes_body).to_have_attribute('readonly', '')
+    expect(notes.get_by_role('heading', name='更新内容')).to_be_visible()
+    expect(notes.get_by_role('listitem')).to_have_count(2)
+    expect(notes.locator('strong')).to_have_text('修复示例')
+    expect(notes.get_by_text('<b>原文</b>', exact=False)).to_be_visible()
+    expect(notes.get_by_role('link', name='发布页')).to_have_attribute('href', project + '/releases')
+    expect(notes.get_by_role('link', name='不安全链接')).to_have_count(0)
+    expect(notes.locator('img, b')).to_have_count(0)
+    expect(notes.locator('pre > code')).to_have_text(install_command)
+    assert notes.locator('pre').evaluate('block => block.scrollWidth > block.clientWidth')
     assert about.evaluate('pane => pane.scrollWidth === pane.clientWidth')
     expect(logs).to_be_hidden()
     about.get_by_role('button', name='安装更新').click()

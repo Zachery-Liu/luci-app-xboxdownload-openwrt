@@ -140,7 +140,7 @@ install_main() {
 	hash_matches "$artifact" "$checksum" || fail 'APK 的 SHA-256 校验失败。'
 	passed 'APK 文件 SHA-256'
 
-	step 4/5 '验证签名和安装条件'
+	step 4/5 '验证签名和软件包信息'
 	if ! signature=$(apk --keys-dir "$work/keys" verify "$artifact" 2>&1); then
 		printf '%s\n' "$signature" >&2
 		fail 'APK 签名验证失败。'
@@ -158,24 +158,6 @@ install_main() {
 	')
 	[ "$fields" = "$name $version noarch" ] || fail 'APK 的包名、版本或架构与发布信息不一致。'
 	passed '包名、版本和架构匹配（noarch）'
-	needed_bytes=$(printf '%s\n' "$info" | awk '/^  installed-size: [0-9]+$/ { print $2; exit }')
-	space_path=/
-	[ ! -d /overlay/upper ] || space_path=/overlay/upper
-	free_kib=$(df -Pk "$space_path" 2>/dev/null | awk 'NR == 2 && $NF != "/rom" && $4 ~ /^[0-9]+$/ { print $4 }')
-	if [ -z "$free_kib" ]; then
-		printf '%s\n' '  [提示] 无法确认可写空间，继续由 apk 安装。'
-	elif [ "$free_kib" -eq 0 ]; then
-		printf '%s\n' '  [提示] 可写分区报告剩余 0 KiB，由 apk 尝试安装。'
-	elif [ -z "$needed_bytes" ]; then
-		passed "可写分区剩余 $free_kib KiB"
-	else
-		needed_kib=$(((needed_bytes + 1023) / 1024))
-		if [ "$needed_kib" -gt "$free_kib" ]; then
-			printf '  [提示] 可写分区剩余 %s KiB，插件完整占用 %s KiB，继续由 apk 安装。\n' "$free_kib" "$needed_kib"
-		else
-			passed "可写分区剩余 $free_kib KiB，插件完整占用 $needed_kib KiB"
-		fi
-	fi
 
 	step 5/5 '安装 APK'
 	mkdir -p "$keys_dir" || fail '无法创建系统公钥目录。'
