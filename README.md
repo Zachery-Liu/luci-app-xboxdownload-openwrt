@@ -47,14 +47,6 @@ curl -fsSL -o "$installer" https://raw.githubusercontent.com/Zachery-Liu/luci-ap
 sh "$installer"
 ```
 
-系统未安装 curl 时，使用 OpenWrt 自带的下载工具。
-
-```sh
-installer=$(mktemp /tmp/xboxdownload-installer.XXXXXX) &&
-uclient-fetch -O "$installer" https://raw.githubusercontent.com/Zachery-Liu/luci-app-xboxdownload-openwrt/main/install.sh &&
-sh "$installer"
-```
-
 **jsDelivr 备用入口**
 
 GitHub Raw 访问失败时，可以通过 jsDelivr 下载 `main` 分支的安装脚本。分支链接有缓存，脚本刚更新时优先使用上面的 GitHub Raw 命令。安装包和公钥仍从 GitHub Release 下载，APK 仍会验签。
@@ -64,8 +56,6 @@ installer=$(mktemp /tmp/xboxdownload-installer.XXXXXX) &&
 curl -fsSL -o "$installer" https://cdn.jsdelivr.net/gh/Zachery-Liu/luci-app-xboxdownload-openwrt@main/install.sh &&
 sh "$installer"
 ```
-
-系统未安装 curl 时，可以将 jsDelivr 命令里的 `curl -fsSL -o` 改成 `uclient-fetch -O`。
 
 也可以从 [GitHub Releases](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases) 下载 APK 手动安装。首次安装签名版本时，将核对过的[项目公钥](package/xboxdownload-openwrt-release.pem)放入路由器的 `/etc/apk/keys/`，再运行 `apk add /tmp/实际文件名.apk`。安装 v1.1.0 等旧版时，请参照对应 Release 的说明。
 
