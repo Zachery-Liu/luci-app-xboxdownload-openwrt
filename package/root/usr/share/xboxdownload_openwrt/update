@@ -183,7 +183,7 @@ worker() (
 		{ publish_state failed install; return; }
 	[ "$(installed_version)" = "$target" ] || { publish_state failed install; return; }
 	if [ "$(uci -q get xboxdownload_openwrt.main.enabled)" = 1 ] &&
-		! service_ready "$(cat "$RUNDIR/instance" 2>/dev/null)"; then
+		! configured_service_ready; then
 		publish_state failed service
 		return
 	fi

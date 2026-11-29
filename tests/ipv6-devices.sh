@@ -127,11 +127,15 @@ assert_rpc_error cdn_family configure '{"main_ip":"2606:4700::1111","enabled":0}
 assert_rpc_error cdn_family probe '{"group":"main","ip":"2606:4700::1111"}'
 assert_rpc_error cdn_family probe '{"group":"legacy","family":6}'
 assert_rpc_error '' configure '{"enabled":0,"client":"192.0.2.2,192.0.2.3","extra":"{\"ipv6_devices\":\"192.0.2.2/02:00:00:00:00:56/dns,192.0.2.3/02:00:00:00:00:55/block\",\"device_routes\":\"192.0.2.2/0/198.51.100.2///2606:4700::1111/////,192.0.2.3/0//93.184.216.30///////\"}"}'
+assert_rpc_error paused_devices configure '{"extra":"{\"paused_devices\":\"192.0.2.4\"}"}'
+assert_rpc_error '' configure '{"enabled":1,"extra":"{\"paused_devices\":\"192.0.2.2,192.0.2.3\"}"}'
 rpc status </dev/null | python3 -c '
 import json, sys
 data = json.load(sys.stdin)
 assert data["device_routes"] == "192.0.2.2/0/198.51.100.2///2606:4700::1111/////,192.0.2.3/0//93.184.216.30///////", data
+assert data["enabled"] and not data["running"] and data["paused_devices"] == "192.0.2.2,192.0.2.3", data
 '
+assert_rpc_error '' configure '{"enabled":0,"extra":"{\"paused_devices\":\"\"}"}'
 assert_rpc_error device_routes configure '{"extra":"{\"device_routes\":\"192.0.2.4/0//93.184.216.30///////\"}"}'
 assert_rpc_error cdn_family configure '{"extra":"{\"device_routes\":\"192.0.2.2/0//2606:4700::1111///////\"}"}'
 assert_rpc_error ipv6_cdn configure '{"extra":"{\"device_routes\":\"192.0.2.3/0////2606:4700::1111/////\"}"}'
@@ -324,6 +328,7 @@ lan_dev=br-xbtest
 lan_ip=192.0.2.1
 lan_subnets=192.0.2.1/24
 client=192.0.2.2,192.0.2.4,192.0.2.5,192.0.2.3
+paused_devices=${1:-}
 ipv6_devices=192.0.2.2/02:00:00:00:00:56/dns,192.0.2.4/02:00:00:00:00:54/dns,192.0.2.5/02:00:00:00:00:53/block,192.0.2.3//system
 device_routes=192.0.2.4/0/198.51.100.2///2606:4700::1111/////,192.0.2.5/0//93.184.216.30///////
 log_mode=all
@@ -338,6 +343,7 @@ legacy_ip=93.184.216.10
 validate_settings
 filter_aaaa=1
 validate_settings
+exclude_paused_devices
 prepare_https_origins
 grep -qx 'assets1.xboxlive.com 192.0.0.8 93.184.216.50' "$HTTPS_ORIGINS"
 grep -qx 'dlassets.xboxlive.com 198.19.83.11 93.184.216.51' "$HTTPS_ORIGINS"
@@ -608,3 +614,22 @@ if chroot "$root" nft list table inet xboxdownload_openwrt_ipv6 >/dev/null 2>&1;
 fi
 expect 93.184.216.50 "$xbox" @fd10::1 assets1.xboxlive.com A
 echo 'PASS: mixed per-device IPv6 policies, IPv4 acceleration, and startup/stop fallback'
+
+chroot "$root" sh /tmp/generate.sh '192.0.2.2,192.0.2.5'
+chroot "$root" /usr/share/xboxdownload_openwrt/supervise dual-stack-test 192.0.2.1 redirect '' '[fe80::1%br-xbtest]:15353' &
+supervisor=$!
+children="$children $supervisor"
+for attempt in $(seq 1 25); do
+	[ ! -s "$run/ready" ] || break
+	sleep 0.2
+done
+[ "$(cat "$run/ready")" = dual-stack-test ]
+expect 93.184.216.50 "$xbox" @192.0.2.1 assets1.xboxlive.com A
+expect 93.184.216.50 "$xbox" @fd10::1 assets1.xboxlive.com A +tcp
+expect_http 200
+expect 93.184.216.40 "$blocked" @fd10::1 ordinary.test A
+expect 2606:4700::1111 "$second" @fd10::1 assets1.xboxlive.com AAAA
+expect 192.0.0.8 "$other" @192.0.2.1 assets1.xboxlive.com A
+echo 'PASS: a paused device bypasses IPv4 DNS and HTTP interception and IPv6 policies while the other devices remain accelerated'
+kill "$supervisor"
+wait "$supervisor"

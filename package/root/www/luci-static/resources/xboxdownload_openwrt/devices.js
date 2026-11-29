@@ -92,8 +92,9 @@ function profiles(value) {
 
 function selectedDevices(settings, routeKeys) {
 	const saved = profiles(settings.ipv6_devices);
+	const paused = new Set((settings.paused_devices || '').split(/[\s,]+/));
 	const entries = new Map((settings.client || '').split(/[\s,，]+/).filter(Boolean)
-		.map(ip => [ip, saved.get(ip) || { mode: 'system', mac: '' }]));
+		.map(ip => [ip, { mode: 'system', mac: '', ...saved.get(ip), paused: paused.has(ip) }]));
 	for (const row of (settings.device_routes || '').split(',')) {
 		const [ip, ...values] = row.split('/');
 		if (entries.has(ip) && values.length === routeKeys.length)
@@ -116,7 +117,7 @@ function clientAddressError(code) {
 
 return baseclass.extend({
 	logRows,
-	render: async function(initial, validateAddresses, nodeLabels, deviceNameHelp, getStatus) {
+	render: async function(initial, validateAddresses, nodeLabels, deviceNameHelp) {
 		const routeKeys = ['filter_aaaa', 'upstream', ...Object.keys(nodeLabels)];
 		let entries = selectedDevices(initial, routeKeys);
 		const table = new ui.Table(['设备', 'IPv4', 'MAC 地址', 'IPv6 策略', '操作'], { sortable: false });
@@ -179,22 +180,33 @@ return baseclass.extend({
 		function draw() {
 			count.textContent = entries.size + ' / ' + maxDevices + ' 台';
 			add.disabled = entries.size >= maxDevices;
+			const savedPauses = new Set((state.paused_devices || '').split(/[\s,]+/));
 			const rows = Array.from(entries, ([ip, profile]) => {
 				const device = discovered.get(ip);
 				const matches = movedAddresses(ip, profile.mac);
 				const name = (matches.length === 1 && !discovered.get(matches[0]).ambiguous ? discovered.get(matches[0]) : device)?.name;
-				const diagnose = button('检查加速', 'action', '检查加速 ' + ip);
 				const edit = button('编辑', 'edit', '编辑设备 ' + ip);
+				const pauseLabel = profile.paused ? '继续加速' : '暂停加速';
+				const pause = button(pauseLabel, 'action', pauseLabel + ' ' + ip);
+				pause.hidden = !writable;
+				pause.addEventListener('click', () => {
+					profile.paused = !profile.paused;
+					draw();
+				});
 				const remove = button('移除', 'remove', '移除设备 ' + ip);
-				diagnose.addEventListener('click', () => openDiagnostic(ip));
 				edit.addEventListener('click', () => openEditor(ip));
 				remove.addEventListener('click', () => {
 					entries.delete(ip);
 					draw();
 				});
 				const policy = profile.route ? E('div', {}, [modes[profile.mode], E('small', { class: 'xb-node' }, ['自定义线路'])]) : modes[profile.mode];
-				return [name || '未命名设备', addressCell(ip, profile, matches), profile.mac || device?.mac || '—', policy,
-					E('div', { class: 'xb-row' }, [diagnose, edit, remove])];
+				const savedPause = savedPauses.has(ip);
+				const pauseStatus = profile.paused === savedPause ? savedPause ? '已暂停加速' : '' :
+					profile.paused ? '暂停待应用' : '继续加速待应用';
+				const label = name || '未命名设备';
+				return [pauseStatus ? E('div', {}, [label, E('small', { class: 'xb-node' }, [pauseStatus])]) : label,
+					addressCell(ip, profile, matches), profile.mac || device?.mac || '—', policy,
+					E('div', { class: 'xb-row' }, [edit, pause, remove])];
 			});
 			table.update(rows, '尚未添加设备。').querySelectorAll('th[data-sortable-row]')
 				.forEach(th => th.removeAttribute('data-sortable-row'));
@@ -257,6 +269,7 @@ return baseclass.extend({
 				return target ? target + row.slice(separator) : row;
 			}).join(',');
 			return { settings: { ...settings, client: targets.join(','),
+				paused_devices: (settings.paused_devices || '').split(/[\s,]+/).map(ip => mapped.get(ip) || ip).join(','),
 				ipv6_devices: remapRows(settings.ipv6_devices), device_routes: remapRows(settings.device_routes) }, changes };
 		}
 
@@ -298,77 +311,6 @@ return baseclass.extend({
 				E('p', {}, '保留这台设备的自定义线路和 IPv6 策略。保存并应用后生效。'),
 				status, E('div', { class: 'right' }, [cancel, ' ', confirm])
 			], 'cbi-modal', 'xb-device-modal').setAttribute('aria-label', '更新设备地址');
-		}
-
-		function openDiagnostic(ip) {
-			const output = E('div', { class: 'xb-device-diagnostics', 'aria-live': 'polite' });
-			const refresh = button('刷新诊断', 'action');
-			const close = button('关闭', 'neutral');
-			const showRows = rows => E('dl', {}, rows.flatMap(([label, value]) => [
-				E('dt', {}, [label]), E('dd', {}, [value])
-			]));
-			const addressKey = value => value.toLowerCase().split('%')[0];
-			async function check() {
-				refresh.disabled = true;
-				output.textContent = '正在读取设备和服务状态…';
-				try {
-					const [data] = await Promise.all([getStatus(), refreshDevices()]);
-					if (typeof data?.running !== 'boolean') throw new Error('Invalid service status');
-					const profile = selectedDevices(data, routeKeys).get(ip);
-					const host = discovered.get(ip);
-					const name = (host?.name ? host.name + ' · ' : '') + ip;
-					if (!profile) {
-						output.replaceChildren(E('p', {}, [name]), E('p', {}, '该设备尚未应用。请先保存并应用配置。'));
-						return;
-					}
-					const mismatch = profile.mac && host && profile.mac !== host.mac;
-					const paused = ['unavailable', 'dns_unavailable'].includes(data.upstream_state);
-					const service = data.running ? '运行中' : !data.enabled ? '已停止' : paused ?
-						'已暂停，设备使用系统 DNS' : '尚未就绪';
-					const ipv4 = !data.dns_running ? '未接管' : mismatch ? '路由器发现的 MAC 与配置不同' : 'DNS 接管规则已启用';
-					const ipv6Active = { dns: data.ipv6_dns_active, block: data.ipv6_block_active }[profile.mode];
-					const ipv6 = modes[profile.mode] + (ipv6Active == null ? '' : data.running && ipv6Active ? ' · 已启用' : ' · 未启用');
-					const route = profile.route || data;
-					const defaultFallback = !profile.route && data.upstream_state === 'fallback';
-					const configured = Object.entries(nodeLabels).filter(([key]) => route[key])
-						.map(([key, label]) => [label, route[key]]);
-					const rows = [
-						['设备', name], ['服务', service], ['IPv4', ipv4], ['IPv6 策略', ipv6],
-						['下载线路', (profile.route ? '设备自定义' : '使用服务页设置') +
-							(data.mode === 'redirect' ? ' · DNS + HTTP 302' : ' · 仅 DNS 选点')],
-						['配置的上游 DNS', (route.upstream || '系统 DNS') + (defaultFallback ? ' · 当前已切回系统 DNS' : '')],
-						...configured
-					];
-					if (!route.global_ip && data.mode === 'redirect') rows.push(['Xbox com 下载', '符合规则的 HTTP 请求跳转到 CN']);
-					if (profile.mac) rows.push(['配置的 MAC 地址', profile.mac]);
-					if (mismatch) rows.push(['发现的 MAC 地址', host.mac]);
-					const known = profile.mac ? Array.from(discovered.values()).find(device => device.mac === profile.mac) : host;
-					const addresses = new Set((known?.ipv6 || []).map(addressKey));
-					if (!mismatch) addresses.add(ip);
-					const activity = logRows(data.log).filter(([, , address]) => addresses.has(addressKey(address)));
-					const dns = activity.find(([, type]) => type.startsWith('DNS '));
-					const redirect = activity.find(([, type]) => type === 'HTTP 302');
-					const recent = [dns, redirect].filter(Boolean).map(([time, type, address, detail]) =>
-						[type, [time, address, detail].join(' · ')]);
-					output.replaceChildren(showRows(rows), E('h5', {}, '最近命中'),
-						recent.length ? showRows(recent) : E('p', {}, data.log_mode === 'off' ? '日志记录已关闭。' :
-							'暂无这台设备的命中记录。发起一次下载后可刷新诊断。'),
-						E('p', { class: 'xb-muted' }, data.log_mode === 'http' ?
-							'当前仅记录 HTTP 302。DNS 查询可在日志设置中开启。' :
-							'命中记录只表示观察到请求，下载速度以设备显示为准。')
-					);
-					if (discoveryError) output.append(E('p', { class: 'xb-muted' }, [discoveryError]));
-				} catch (error) {
-					output.textContent = '无法读取服务状态，请稍后刷新诊断。';
-				} finally {
-					refresh.disabled = false;
-				}
-			}
-			refresh.addEventListener('click', check);
-			close.addEventListener('click', () => ui.hideModal());
-			ui.showModal('设备诊断', [output, E('div', { class: 'right' }, [close, ' ', refresh])],
-				'cbi-modal', 'xb-device-modal').setAttribute('aria-label', '设备诊断');
-			check();
 		}
 
 		async function openEditor(originalIP) {
@@ -463,7 +405,8 @@ return baseclass.extend({
 					reports.push('路由器记录的 MAC 为 ' + device.mac + '，请确认设备。');
 				const ipv6 = device?.ipv6.find(value => /^[23][0-9a-f]{3}:/i.test(value)) || device?.ipv6[0];
 				address6.value = ipv6 || '未发现';
-				if (state.running && (state.client || '').split(',').includes(ip)) {
+				if (state.running && (state.client || '').split(',').includes(ip) &&
+				    !(state.paused_devices || '').split(/[\s,]+/).includes(ip)) {
 					reports.push('IPv4 加速已启用');
 					const currentMode = profiles(state.ipv6_devices).get(ip)?.mode;
 					if (currentMode === 'dns' && state.ipv6_dns_active)
@@ -561,7 +504,7 @@ return baseclass.extend({
 					}
 				}
 				if (editing && originalIP !== ip) entries.delete(originalIP);
-				entries.set(ip, { mode: policy, mac: value, route });
+				entries.set(ip, { mode: policy, mac: value, route, paused: !!profile.paused });
 				ui.hideModal();
 				draw();
 			});
@@ -586,7 +529,7 @@ return baseclass.extend({
 			openEditor,
 			selected: function() {
 				return Array.from(entries.keys()).filter(ip => ipNumber(ip) != null)
-					.map(ip => ({ ip, device: discovered.get(ip) }));
+					.map(ip => ({ ip, device: discovered.get(ip), paused: entries.get(ip).paused }));
 			},
 			addressChanges: function() {
 				return Array.from(entries).flatMap(([ip, profile]) => {
@@ -598,6 +541,7 @@ return baseclass.extend({
 			values: function() {
 				return {
 					client: Array.from(entries.keys()).join(','),
+					paused_devices: Array.from(entries).filter(([, profile]) => profile.paused).map(([ip]) => ip).join(','),
 					ipv6_devices: Array.from(entries, ([ip, { mode, mac }]) =>
 						[ip, mac, mode].join('/')).join(','),
 					device_routes: Array.from(entries).filter(([, profile]) => profile.route)

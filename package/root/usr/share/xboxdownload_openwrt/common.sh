@@ -29,7 +29,7 @@ HTTPS_ORIGINS="$RUNDIR/https-origins"
 DNS_PROFILES="$RUNDIR/dns-profiles"
 NODE_KEYS="main_ip legacy_ip global_ip app_ip ps_ip ns_ip ea_ip battle_ip"
 LEGACY_IPV6_KEYS="ipv6_dns ipv6_block ipv6_block_ip ipv6_block_mac"
-EXTRA_KEYS="upstream probe_domain global_ip app_ip ps_ip ns_ip ea_ip battle_ip mode filter_aaaa log_mode log_path ipv6_devices device_routes"
+EXTRA_KEYS="upstream probe_domain global_ip app_ip ps_ip ns_ip ea_ip battle_ip mode filter_aaaa log_mode log_path ipv6_devices device_routes paused_devices"
 SETTINGS_KEYS="enabled client main_ip legacy_ip $EXTRA_KEYS"
 
 record_update_time() (
@@ -116,6 +116,37 @@ normalize_clients() {
 		chosen="${chosen:+$chosen,}$address"
 	done
 	printf '%s' "$chosen"
+}
+
+clients_without() {
+	local address remaining=
+	for address in $(printf '%s\n' "$1" | tr ',' ' '); do
+		case ",$2," in *",$address,"*) continue ;; esac
+		remaining="${remaining:+$remaining,}$address"
+	done
+	printf '%s' "$remaining"
+}
+
+normalize_paused_devices() {
+	local paused
+	paused=$(normalize_clients "$1") || return 1
+	[ -z "$(clients_without "$paused" "$client")" ] || return 1
+	printf '%s' "$paused"
+}
+
+all_devices_paused() {
+	local saved paused
+	saved=$(normalize_clients "$(uci -q get xboxdownload_openwrt.main.client)") || return 1
+	paused=$(normalize_clients "$(uci -q get xboxdownload_openwrt.main.paused_devices)") || return 1
+	[ -n "$saved" ] && [ -n "$paused" ] &&
+		[ -z "$(clients_without "$saved" "$paused")" ] && [ -z "$(clients_without "$paused" "$saved")" ]
+}
+
+exclude_paused_devices() {
+	[ -n "$paused_devices" ] || return 0
+	client=$(clients_without "$client" "$paused_devices")
+	ipv6_devices=$(printf '%s\n' "$ipv6_devices" | tr ',' '\n' | awk -F/ -v paused=",$paused_devices," '
+		NF && !index(paused, "," $1 ",") { printf "%s%s", separator, $0; separator="," }')
 }
 
 legacy_ipv6_devices() {
@@ -265,6 +296,7 @@ validate_settings() {
 	esac
 	client=$(normalize_clients "$client") || { printf client; return 1; }
 	[ "$enabled" = 0 ] || [ -n "$client" ] || { printf client; return 1; }
+	normalize_paused_devices "$paused_devices" >/dev/null || { printf paused_devices; return 1; }
 	validate_client_subnets "${1:-}" || return 1
 	normalized=$(normalize_ipv6_devices "$ipv6_devices") || { printf '%s' "$normalized"; return 1; }
 	valid_upstream "$upstream" || { printf upstream; return 1; }
@@ -336,8 +368,23 @@ service_ready() {
 		nft list chain ip xboxdownload_openwrt select_xbox >/dev/null 2>&1
 }
 
+service_stopped() {
+	local rules
+	[ ! -e "$RUNDIR/instance" ] && [ ! -e "$RUNDIR/ready" ] || return 1
+	rules=$(nft list tables 2>/dev/null) || return 1
+	! printf '%s\n' "$rules" | grep -Eq '^table (ip xboxdownload_openwrt|inet xboxdownload_openwrt_ipv6)$'
+}
+
+configured_service_ready() {
+	if all_devices_paused; then service_stopped; else service_ready "$(cat "$RUNDIR/instance" 2>/dev/null)"; fi
+}
+
 restart_and_wait() {
 	local init=$1 previous instance attempt=0
+	if all_devices_paused; then
+		"$init" stop && service_stopped
+		return
+	fi
 	previous=$(cat "$RUNDIR/instance" 2>/dev/null)
 	"$init" restart || return 1
 	instance=$(cat "$RUNDIR/instance" 2>/dev/null)

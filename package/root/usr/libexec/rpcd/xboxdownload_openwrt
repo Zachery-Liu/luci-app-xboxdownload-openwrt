@@ -140,19 +140,17 @@ write_settings() {
 }
 
 apply_service_state() {
-	local rules
 	if [ "$1" = 1 ]; then
 		restart_and_wait "$INIT" >/dev/null 2>&1
 		return
 	fi
 	"$INIT" stop >/dev/null 2>&1 || return 1
-	[ ! -e "$RUNDIR/instance" ] && [ ! -e "$RUNDIR/ready" ] || return 1
-	rules=$(nft list tables 2>/dev/null) || return 1
-	! printf '%s\n' "$rules" | grep -Eq '^table (ip xboxdownload_openwrt|inet xboxdownload_openwrt_ipv6)$'
+	service_stopped
 }
 
 configure_settings() {
-	local validation previous previous_enabled extra key type apply_error rollback_error detail
+	local validation previous previous_enabled extra key type apply_error rollback_error detail pause_supplied=0 client_supplied=0
+	local remaining removed
 	load_settings
 	previous_enabled=$enabled
 	json_get_vars extra
@@ -163,6 +161,7 @@ configure_settings() {
 				*) result invalid; return ;;
 			esac
 			json_get_var "$key" "$key"
+			[ "$key" != client ] || client_supplied=1
 		fi
 	done
 	if [ -n "$extra" ]; then
@@ -186,14 +185,21 @@ configure_settings() {
 			if json_get_type type "$key"; then
 				[ "$type" = string ] || { result invalid; return; }
 				json_get_var "$key" "$key"
+				[ "$key" != paused_devices ] || pause_supplied=1
 			fi
 		done
+	fi
+	if [ "$client_supplied:$pause_supplied" = 1:0 ] && [ -n "$paused_devices" ]; then
+		remaining=$(normalize_clients "$client") || { result client; return; }
+		removed=$(clients_without "$paused_devices" "$remaining")
+		paused_devices=$(clients_without "$paused_devices" "$removed")
 	fi
 	lan_ip=
 	lan_network || { [ "$enabled" != 1 ] || { result lan; return; }; }
 	validation=$(validate_settings) || { result "$validation"; return; }
 	client=$(normalize_clients "$client")
 	ipv6_devices=$(normalize_ipv6_devices "$ipv6_devices")
+	paused_devices=$(normalize_paused_devices "$paused_devices")
 	previous=$(uci -q export xboxdownload_openwrt) || { result save; return; }
 
 	if ! write_settings; then
@@ -207,7 +213,7 @@ configure_settings() {
 	fi
 
 	apply_error=stop
-	if [ "$enabled" = 1 ]; then
+	if [ "$enabled" = 1 ] && ! all_devices_paused; then
 		case "$(cat "$RUNDIR/error" 2>/dev/null)" in
 			'Could not forward ordinary DNS queries') apply_error=dns_upstream ;;
 			'LAN IPv6 unavailable') apply_error=lan_ipv6 ;;
@@ -300,7 +306,9 @@ validate_backup() (
 	json_get_var settings settings
 	[ "${#settings}" -le 16384 ] && json_load "$settings" || { result invalid; return; }
 	load_settings
+	paused_devices=
 	for key in client main_ip legacy_ip $EXTRA_KEYS; do
+		if [ "$key" = paused_devices ] && ! json_get_type type "$key"; then continue; fi
 		json_get_type type "$key" && [ "$type" = string ] || { result invalid; return; }
 		json_get_var "$key" "$key"
 	done

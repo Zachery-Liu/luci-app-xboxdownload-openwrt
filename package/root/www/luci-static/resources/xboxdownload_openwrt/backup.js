@@ -20,10 +20,10 @@ function readBackup(text, keys) {
 	if (data?.format !== format || data.version !== version)
 		throw new Error('配置备份的格式或版本不受支持。');
 	const settings = data.settings;
-	if (!settings || Object.keys(settings).length !== keys.length ||
-	    !keys.every(key => Object.hasOwn(settings, key) && typeof settings[key] === 'string'))
+	if (!settings || Object.keys(settings).some(key => !keys.includes(key)) ||
+	    !keys.every(key => typeof settings[key] === 'string' || key === 'paused_devices' && !Object.hasOwn(settings, key)))
 		throw new Error('配置备份的字段不完整或有误。');
-	return settings;
+	return { paused_devices: '', ...settings };
 }
 
 function download(settings) {

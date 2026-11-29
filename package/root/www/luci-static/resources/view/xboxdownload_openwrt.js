@@ -26,7 +26,7 @@ const validateBackup = rpc.declare({
 });
 const clearLogs = rpc.declare({ object: 'xboxdownload_openwrt', method: 'clear_logs', expect: { '': {} } });
 const extraKeys = ['upstream', 'probe_domain', 'global_ip', 'app_ip', 'ps_ip', 'ns_ip', 'ea_ip', 'battle_ip',
-	'mode', 'filter_aaaa', 'log_mode', 'log_path', 'ipv6_devices', 'device_routes'];
+	'mode', 'filter_aaaa', 'log_mode', 'log_path', 'ipv6_devices', 'device_routes', 'paused_devices'];
 const pendingKey = 'xboxdownload-openwrt.pending-settings';
 const viewPath = 'admin/services/xboxdownload_openwrt';
 const settingDefaults = { mode: 'redirect', filter_aaaa: '0', log_mode: 'http', log_path: '0' };
@@ -53,6 +53,7 @@ const errors = {
 	ipv6_filter: '保留 IPv6 的设备需要关闭其自定义线路的 AAAA 过滤。',
 	ipv6_cdn: '关闭公网 IPv6 的设备只能在自定义线路中填写 IPv4 节点。',
 	device_routes: '请检查设备的自定义线路，并确认设备仍在已选列表中。',
+	paused_devices: '暂停的设备必须在已选设备列表中。请刷新后重新核对。',
 	lan: '路由器的 lan 接口没有可用的 IPv4 地址。',
 	lan_ipv6: 'LAN 暂无可用的 IPv6 链路本地地址，已恢复原设置。',
 	dns_upstream: '无法验证普通域名的 DNS 转发，已恢复原设置。',
@@ -123,11 +124,17 @@ function sameSetting(key, first, second) {
 	first ??= settingDefaults[key] || '';
 	second ??= settingDefaults[key] || '';
 	if (key === 'client') return normalizeClients(first) === normalizeClients(second);
+	if (key === 'paused_devices') return normalizeClients(first).split(',').sort().join(',') ===
+		normalizeClients(second).split(',').sort().join(',');
 	if (key === 'ipv6_devices') {
 		const active = value => value.toUpperCase().split(',').filter(row => !row.endsWith('//SYSTEM')).sort().join(',');
 		return active(first) === active(second);
 	}
 	return first === second;
+}
+
+function allDevicesPaused(state) {
+	return Boolean(state.client) && sameSetting('paused_devices', state.client, state.paused_devices);
 }
 
 function settingsPatch(settings, original) {
@@ -215,7 +222,7 @@ return view.extend({
 
 		const devices = await devicePicker.render(initial, validateAddresses, nodeLabels, () =>
 			helpTooltip('如何查看 Xbox 设备名称',
-				'按手柄上的 Xbox 键，依次打开「档案和系统 → 设置 → 系统 → 主机信息 → 名称」。默认名称为 XBOX，改过名则以主机显示为准。'), getStatus);
+				'按手柄上的 Xbox 键，依次打开「档案和系统 → 设置 → 系统 → 主机信息 → 名称」。默认名称为 XBOX，改过名则以主机显示为准。'));
 		const status = E('strong', { class: 'xb-state', role: 'status' });
 		const serviceError = E('p', { class: 'xb-error', role: 'status' });
 		const primary = E('button', { class: 'cbi-button cbi-button-apply', type: 'button' });
@@ -251,17 +258,19 @@ return view.extend({
 
 		function updateControls() {
 			const settings = fields();
-			const hasDevices = devices.selected().length > 0;
+			const selected = devices.selected();
+			const hasDevices = selected.length > 0;
 			widgets.global_ip.setPlaceholder(settings.mode === 'dns' ? '留空使用系统 DNS' : '留空默认跳转到 CN 下载');
 			const retryUpstream = state.running && state.upstream_state === 'fallback';
-			const hasStartDevices = hasDevices || Boolean(state.client);
-			primary.hidden = (state.running && !retryUpstream) || dnsPaused(state);
+			const hasStartDevices = selected.some(device => !device.paused) || Boolean(state.client) && !allDevicesPaused(state);
+			primary.hidden = (state.running && !retryUpstream) || dnsPaused(state) || state.enabled && allDevicesPaused(state);
 			primary.textContent = retryUpstream ? '重试上游 DNS' : state.enabled ? '重试启动' : '启动服务';
 			primary.disabled = updating || !state.router || !hasStartDevices;
-			primary.title = hasStartDevices ? '' : '请先添加设备';
+			primary.title = hasStartDevices ? '' : hasDevices ? '请先继续一台设备的加速' : '请先添加设备';
 			goDevices.hidden = hasDevices;
 			manageDevices.hidden = !hasDevices;
-			overviewPending.hidden = normalizeClients(settings.client) === normalizeClients(state.client || '');
+			overviewPending.hidden = sameSetting('client', settings.client, state.client) &&
+				sameSetting('paused_devices', settings.paused_devices, state.paused_devices);
 			stop.hidden = !state.enabled;
 			stop.disabled = updating;
 			clear.disabled = updating || !state.log;
@@ -280,7 +289,7 @@ return view.extend({
 			ipv6Help.setAttribute('aria-description', ipv6Help.dataset.tooltip);
 			const paused = dnsPaused(data);
 			const serviceLabel = data.running ? '服务运行中' : paused ? '加速已暂停' : !data.enabled ? '服务已停止' :
-				data.error ? '服务异常' : '服务正在启动';
+				data.error ? '服务异常' : allDevicesPaused(data) ? '所有设备已暂停' : '服务正在启动';
 			if (status.textContent !== serviceLabel) status.textContent = serviceLabel;
 			status.dataset.state = data.running ? 'running' : data.enabled ? 'pending' : 'stopped';
 			const notice = data.error ? serviceErrors[data.error] || data.error :
@@ -305,8 +314,8 @@ return view.extend({
 			overviewCount.hidden = !selected.length;
 			overviewEmpty.hidden = selected.length > 0;
 			overviewDevices.hidden = !selected.length;
-			showReadonlyValues(overviewDevices, selected.map(({ ip, device }) =>
-				device ? device.name + ' · ' + ip : ip));
+			showReadonlyValues(overviewDevices, selected.map(({ ip, device, paused }) =>
+				(device ? device.name + ' · ' + ip : ip) + (paused ? ' · 暂停' : '')));
 			const changes = devices.addressChanges().map(({ name, ip, nextIP }) => [name + ' · ' + ip + ' → ', nextIP]);
 			const text = changes.map(([prefix, ip]) => prefix + ip).join('\n');
 			if (addressChanges.textContent === text) return;

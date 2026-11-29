@@ -269,11 +269,14 @@ start_service() {
 	rm -f "$RUNDIR/error"
 	load_settings
 	[ "$enabled" = 1 ] || return 0
+	if all_devices_paused; then return 0; fi
 
 	lan_network || { report_error 'LAN IPv4 unavailable'; return 1; }
 	validation=$(validate_settings) || { report_error "Invalid settings: $validation"; return 1; }
 	client=$(normalize_clients "$client")
 	ipv6_devices=$(normalize_ipv6_devices "$ipv6_devices")
+	paused_devices=$(normalize_paused_devices "$paused_devices")
+	exclude_paused_devices
 	case ",$ipv6_devices," in
 		*/dns,*)
 			dns_ipv6=$(ip -6 addr show dev "$lan_dev" scope link |

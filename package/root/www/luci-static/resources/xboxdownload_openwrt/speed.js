@@ -52,6 +52,7 @@ const carriers = {
 };
 const pageSize = 24;
 const settingsKey = 'xboxdownload-openwrt.speed-settings';
+const favoritesKey = 'xboxdownload-openwrt.favorite-nodes';
 const bytesPerGB = 1000000000;
 const bytesPerMiB = 1048576;
 
@@ -90,6 +91,22 @@ function addNode(nodes, ip, location) {
 	return true;
 }
 
+function loadFavorites() {
+	const favorites = new Map();
+	try {
+		const saved = JSON.parse(localStorage.getItem(favoritesKey));
+		if (!Array.isArray(saved)) return favorites;
+		for (const row of saved) {
+			const [group, family, ...extra] = typeof row?.scope === 'string' ? row.scope.split('/') : [];
+			if (!Object.hasOwn(targets, group) || !['4', '6'].includes(family) || extra.length ||
+			    typeof row.ip !== 'string' || !/^[0-9a-f:.]{1,39}$/i.test(row.ip) ||
+			    (family === '6') !== row.ip.includes(':') || typeof row.note !== 'string') continue;
+			favorites.set(row.scope + '/' + row.ip, { scope: row.scope, ip: row.ip, note: row.note.slice(0, 80) });
+		}
+	} catch (error) { /* Use an empty list. */ }
+	return favorites;
+}
+
 function formatResult(result) {
 	if (!result) return '待测速';
 	if (result.ok && result.capped) return '预算限量样本';
@@ -112,6 +129,7 @@ function speedText(result) {
 return baseclass.extend({
 render: async function(validateAddresses, selectNode, selectedNode, configurationBusy) {
 		const lists = new Map();
+		let favorites = loadFavorites();
 		const { node: sourceField, input: source } = select('在线 IP 来源', Object.entries(sources).map(([key, data]) => [key, data[0]]));
 		source.value = 'cn1';
 		const { node: channelField, input: channel } = select('导入渠道', [['auto', 'GitHub（失败时用 jsDelivr）'], ['mirror', 'jsDelivr']]);
@@ -122,6 +140,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			placeholder: '搜索位置或 IP'
 		});
 		const online = button('重新导入');
+		const favoritesOnly = E('input', { type: 'checkbox', 'aria-label': '仅显示收藏节点' });
 		const importState = E('span', { class: 'xb-muted', role: 'status' });
 		const selectPage = button('本页全选');
 		const selectAll = button('');
@@ -200,10 +219,62 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			return sources[source.value][1] || activeSettings.target;
 		}
 
+		function favoriteScope() {
+			return activeTarget() + '/' + sources[source.value][2];
+		}
+
 		function current() {
-			if (!lists.has(source.value))
-				lists.set(source.value, { nodes: new Map(), selected: new Set(), appSample: '' });
-			return lists.get(source.value);
+			const scope = favoriteScope();
+			const key = favoritesOnly.checked ? 'favorites/' + scope : source.value;
+			if (!lists.has(key)) lists.set(key, { nodes: new Map(), selected: new Set(), appSample: '' });
+			const entry = lists.get(key);
+			if (favoritesOnly.checked && !testing && entry.favoriteSnapshot !== favorites) {
+				for (const ip of entry.nodes.keys()) {
+					if (!favorites.has(scope + '/' + ip)) {
+						entry.nodes.delete(ip);
+						entry.selected.delete(ip);
+					}
+				}
+				for (const favorite of favorites.values()) {
+					if (favorite.scope === scope) addNode(entry.nodes, favorite.ip, '');
+				}
+				entry.favoriteSnapshot = favorites;
+			}
+			return entry;
+		}
+
+		function editFavorite(ip) {
+			if (loading || testing) return;
+			const scope = favoriteScope();
+			const key = scope + '/' + ip;
+			const favorite = favorites.get(key);
+			const note = E('input', { type: 'text', maxlength: 80, class: 'cbi-input-text', 'aria-label': '节点备注' });
+			note.value = favorite?.note || '';
+			const status = E('p', { class: 'xb-error', role: 'status' });
+			const cancel = button('关闭');
+			const save = button('保存收藏', 'cbi-button-apply');
+			const remove = button('取消收藏', 'cbi-button-remove');
+			function updateFavorite(value) {
+				const next = loadFavorites();
+				if (value == null) next.delete(key);
+				else next.set(key, { scope, ip, note: value });
+				try {
+					localStorage.setItem(favoritesKey, JSON.stringify(Array.from(next.values())));
+				} catch (error) {
+					status.textContent = '浏览器无法保存收藏，请检查网站存储空间。';
+					return;
+				}
+				favorites = next;
+				ui.hideModal();
+				renderTable();
+			}
+			cancel.addEventListener('click', () => ui.hideModal());
+			save.addEventListener('click', () => updateFavorite(note.value.trim()));
+			remove.addEventListener('click', () => updateFavorite(null));
+			ui.showModal('收藏节点', [
+				E('p', {}, [targets[activeTarget()][0], ' · ', ip]),
+				note, status, E('div', { class: 'right' }, [cancel, ' ', favorite ? remove : '', ' ', save])
+			], 'cbi-modal').setAttribute('aria-label', '收藏节点');
 		}
 
 		function sampleMiB() {
@@ -228,9 +299,12 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			const isAkamai = akamaiSources.has(source.value);
 			const regionName = region.value;
 			const carrierPattern = carriers[carrier.value];
+			const scope = favoriteScope();
 			const rows = Array.from(current().nodes.values()).filter(function(row) {
 				if (!row.ip) return true;
-				if (!(row.ip + ' ' + row.location).toLowerCase().includes(filter)) return false;
+				const note = favorites.get(scope + '/' + row.ip)?.note || '';
+				if (!(row.ip + ' ' + row.location + ' ' + note).toLowerCase().includes(filter)) return false;
+				if (favoritesOnly.checked) return true;
 				if (!isAkamai) return !carrierPattern || carrierPattern.test(row.location);
 				if (!regionName) return true;
 				const knownRegion = regions.find(([, pattern]) => pattern.test(row.location));
@@ -279,11 +353,15 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			const busy = testing || loading;
 			const group = activeTarget();
 			source.disabled = busy;
+			favoritesOnly.disabled = busy;
 			channel.disabled = busy;
-			carrierField.hidden = akamaiSources.has(source.value);
-			regionField.hidden = !carrierField.hidden;
+			channelField.hidden = favoritesOnly.checked;
+			carrierField.hidden = favoritesOnly.checked || akamaiSources.has(source.value);
+			regionField.hidden = favoritesOnly.checked || !akamaiSources.has(source.value);
 			target.disabled = busy || !!sources[source.value][1];
 			online.disabled = busy;
+			online.hidden = importState.hidden = favoritesOnly.checked;
+			manualSection.hidden = favoritesOnly.checked;
 			add.disabled = busy;
 			timeout.disabled = busy;
 			limit.disabled = busy;
@@ -292,6 +370,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			test.disabled = busy || configurationBusy() || current().selected.size === 0;
 			test.hidden = testing;
 			testDefault.disabled = busy || configurationBusy();
+			testDefault.hidden = favoritesOnly.checked;
 			const fastestResult = bestResult();
 			bestSummary.hidden = !fastestResult || testing;
 			if (fastestResult && !testing) {
@@ -308,7 +387,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			stop.hidden = !testing;
 			selectPage.disabled = busy || !rows.some(row => row.ip);
 			selectAll.disabled = busy || matchCount === 0;
-			const filtered = query.value.trim() || (regionField.hidden ? carrier.value : region.value);
+			const filtered = query.value.trim() || (!favoritesOnly.checked && (regionField.hidden ? carrier.value : region.value));
 			selectAll.textContent = (filtered ? '全选筛选结果' : '全选结果') + '（' + matchCount + '）';
 			clear.disabled = busy || current().selected.size === 0;
 			counter.textContent = '已选 ' + current().selected.size + ' 个节点';
@@ -343,6 +422,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			const matchCount = matches.length - Number(current().nodes.has(''));
 			const selection = selectedNode(activeTarget());
 			const busy = testing || loading;
+			const scope = favoriteScope();
 			const headings = [
 				['选择'], ['节点', 'ip', 'location'], ['下载速度', 'speed'], ['TTL', 'ttl'],
 				['ICMP 延迟', 'icmpMs'], ['TCP 建连', 'tcpMs'], ['结果'], ['操作']
@@ -379,13 +459,19 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 				const use = button('');
 				updateNodeButton(use, actionIp, selection, '选用', busy);
 				use.addEventListener('click', function() { useNode(actionIp); });
+				const saved = favorites.get(scope + '/' + row.ip);
+				const favorite = button(saved ? '已收藏' : '收藏');
+				favorite.setAttribute('aria-label', (saved ? '编辑收藏 ' : '收藏节点 ') + row.ip);
+				favorite.disabled = busy;
+				favorite.addEventListener('click', () => editFavorite(row.ip));
 				const icmpDelay = result?.icmpMs == null ? '' : result.icmpMs + ' ms';
 				const tcpDelay = result?.tcpMs == null ? '' : result.tcpMs + ' ms';
 				const received = result?.ok && (result.exit === 28 || result.capped || result.shortSample) ?
 					E('small', { class: 'xb-result-bytes xb-muted' }, ['实收 ' + (Number(result.bytes) / bytesPerMiB).toFixed(2) + ' MiB']) : '';
 				return [
 					row.ip ? checkbox : '—',
-					E('div', { class: 'xb-node' }, [label, row.location ? E('small', { class: 'xb-muted' }, [row.location]) : '']),
+					E('div', { class: 'xb-node' }, [label, row.location ? E('small', { class: 'xb-muted' }, [row.location]) : '',
+						saved?.note ? E('small', { class: 'xb-muted' }, [saved.note]) : '']),
 					E('div', {}, [
 						E('strong', { class: 'xb-rate' }, [result && result.ok ? speedText(result) : '—']),
 						icmpDelay ? E('small', { class: 'xb-mobile-delay xb-muted' }, ['ICMP ' + icmpDelay]) : '',
@@ -393,10 +479,11 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 					]),
 					result && result.ttl ? result.ttl : '—', icmpDelay || '—', tcpDelay || '—',
 					E('div', { class: result ? '' : 'xb-muted' }, [formatResult(result), received]),
-					actionIp ? use : '—'
+					actionIp || row.ip ? E('div', { class: 'xb-row' }, [actionIp ? use : '', row.ip ? favorite : '']) : '—'
 				];
 			});
-			const empty = current().nodes.size ? '当前筛选没有匹配的节点。' : '在线导入列表，或手动添加候选 IP。';
+			const empty = current().nodes.size ? '当前筛选没有匹配的节点。' : favoritesOnly.checked ?
+				'当前测速目标暂无收藏节点。' : '在线导入列表，或手动添加候选 IP。';
 			const scroll = list.scrollTop;
 			const table = new ui.Table(header, { classes: ['xb-node-table'], sortable: false });
 			const tableNode = table.update(body, empty);
@@ -416,7 +503,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 		}
 
 		async function loadList() {
-			if (loading || testing)
+			if (loading || testing || favoritesOnly.checked)
 				return;
 			const entry = current();
 			loading = true;
@@ -556,6 +643,12 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 
 		function resetPage() { page = 0; list.scrollTop = 0; renderTable(); }
 		online.addEventListener('click', loadList);
+		favoritesOnly.addEventListener('change', () => {
+			sort = '';
+			progress.textContent = '';
+			resetPage();
+			if (!favoritesOnly.checked && !current().nodes.size) loadList();
+		});
 		channel.addEventListener('change', loadList);
 		source.addEventListener('change', function() {
 			query.value = '';
@@ -633,17 +726,19 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 		}
 		stop.addEventListener('click', stopTest);
 
+		const manualSection = E('details', { class: 'xb-details' }, [E('summary', {}, ['手动添加 IP']),
+			E('div', { class: 'xb-row' }, [manual, add])
+		]);
 		const nodes = E('div', {}, [
 			E('div', { class: 'xb-speed-controls' }, [
 				E('div', { class: 'xb-row' }, [sourceField, channelField, online, importState]),
-				E('div', { class: 'xb-row' }, [query, carrierField, regionField, selectPage, selectAll, clear]),
+				E('div', { class: 'xb-row' }, [query, carrierField, regionField,
+					E('label', {}, [favoritesOnly, ' 仅显示收藏节点']), selectPage, selectAll, clear]),
 				E('div', { class: 'xb-row xb-between xb-test-bar' }, [
 					E('div', { class: 'xb-row' }, [counter, settingsSummary]),
 					E('div', { class: 'xb-row' }, [test, stop, testDefault])
 				]),
-				E('details', { class: 'xb-details' }, [E('summary', {}, ['手动添加 IP']),
-					E('div', { class: 'xb-row' }, [manual, add])
-				]),
+				manualSection,
 				progress
 			]),
 			bestSummary, list,
@@ -686,6 +781,11 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 		setDraftControls(stored);
 		let activeSettings = draftSettings();
 		target.addEventListener('change', setTarget);
+		window.addEventListener('storage', event => {
+			if (event.key !== favoritesKey) return;
+			favorites = loadFavorites();
+			renderTable();
+		});
 
 		settingsForm.addEventListener('cbi-tab-active', function(event) {
 			if (event.target !== settingsForm) return;

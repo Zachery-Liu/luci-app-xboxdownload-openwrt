@@ -93,10 +93,14 @@ def configure_reply(state, call, requests):
     elif method == 'configure':
         background = args.pop('background', 0)
         requests.append(args)
-        state.update(json.loads(args['extra']))
+        extra = json.loads(args['extra'])
+        state.update(extra)
         state.update({key: args[key] for key in ['client', 'main_ip', 'legacy_ip'] if key in args})
         if 'enabled' in args:
             state.update(enabled=bool(args['enabled']), running=bool(args['enabled']))
+        if 'paused_devices' in extra and state['enabled']:
+            paused = set(state['paused_devices'].split(','))
+            state['running'] = bool(set(state['client'].split(',')) - paused)
         if background:
             state['_pending_apply'] = True
             data = {'job': 'test0001'}
@@ -388,27 +392,12 @@ def check_device_address_change(browser, theme):
     page.close()
 
 
-def check_config_tools(browser, theme):
+def check_config_backup(browser, theme):
     page = browser.new_page(viewport={'width': 320, 'height': 800})
-    state = dict(initial, log_mode='all', upstream='223.5.5.5')
-    state['log'] = ('17:15:00\tDNS AAAA\t2001:db8::56\tassets1.xboxlive.com\n'
-                    '17:14:55\tDNS A\t2001:db8::55\tother.example\n' + state['log'])
+    state = initial.copy()
     requests = []
     serve_luci(page, theme, state, requests, [])
-    page.goto(base_url + '/devices')
-    page.get_by_role('button', name='检查加速 192.168.1.156').click()
-    diagnosis = page.get_by_role('dialog', name='设备诊断')
-    expect(diagnosis.get_by_text('DNS 接管规则已启用', exact=True)).to_be_visible()
-    expect(diagnosis.get_by_text('保留 IPv6，接管 DNS · 已启用')).to_be_visible()
-    expect(diagnosis.get_by_text('220.194.72.94', exact=True)).to_be_visible()
-    expect(diagnosis.get_by_text('17:15:00 · 2001:db8::56 · assets1.xboxlive.com')).to_be_visible()
-    expect(diagnosis.get_by_text('other.example', exact=False)).to_have_count(0)
-    expect(diagnosis.get_by_text('HTTP 302', exact=True)).to_be_visible()
-    state['upstream_state'] = 'fallback'
-    diagnosis.get_by_role('button', name='刷新诊断').click()
-    expect(diagnosis.get_by_text('223.5.5.5 · 当前已切回系统 DNS')).to_be_visible()
-    diagnosis.get_by_role('button', name='关闭').click()
-    page.locator('#tabmenu').get_by_role('link', name='服务', exact=True).click()
+    page.goto(base_url + '/service')
     field(page).fill('93.184.216.30')
     with page.expect_download() as exported:
         page.get_by_role('button', name='导出配置').click()
@@ -431,6 +420,7 @@ def check_config_tools(browser, theme):
     route = '192.168.1.155/0//93.184.216.30///////'
     settings = dict(backup['settings'], client='192.168.1.155', main_ip='93.184.216.31',
                     ipv6_devices='192.168.1.155/02:00:00:00:00:55/dns', device_routes=route)
+    settings.pop('paused_devices')
     select_file(dict(backup, settings=settings))
     expect(dialog.get_by_text('校验通过。')).to_be_visible()
     expect(dialog.get_by_text('设备 IPv4：192.168.1.155')).to_be_visible()
@@ -450,7 +440,8 @@ def check_cross_subnet_backup(browser, theme, backup):
     mac = '02:00:00:00:00:56'
     policy = f'/{mac}/dns'
     route = '/0/8.8.8.8///2606:4700::1111/////'
-    settings = dict(backup['settings'], client=old_ip, ipv6_devices=old_ip + policy, device_routes=old_ip + route)
+    settings = dict(backup['settings'], client=old_ip, ipv6_devices=old_ip + policy, device_routes=old_ip + route,
+                    paused_devices=old_ip)
     state = dict(initial, router='192.168.31.1', client='', ipv6_devices='', running=False, enabled=False,
                  _lan='192.168.31.1/24', _hints={'02:00:00:00:00:55': dict(hints[mac], ipaddrs=['192.168.31.156'])})
     requests = []
@@ -481,7 +472,66 @@ def check_cross_subnet_backup(browser, theme, backup):
     expect(page.get_by_text('已保存并应用。')).to_be_visible()
     assert state['client'] == next_ip and state['ipv6_devices'] == next_ip + policy
     assert state['device_routes'] == next_ip + route
+    assert state['paused_devices'] == next_ip
     assert 'enabled' not in requests[-1] and not state['enabled']
+    page.close()
+
+
+def check_device_pause(browser, theme):
+    xbox, second = '192.168.1.156', '192.168.1.155'
+    route = xbox + '/0/8.8.8.8///2606:4700::1111/////'
+    state = dict(initial, client=f'{xbox},{second}', device_routes=route)
+    requests = []
+    page = browser.new_page(viewport={'width': 390, 'height': 800})
+    serve_luci(page, theme, state, requests, [])
+    page.goto(base_url + '/devices')
+    page.get_by_role('button', name=f'暂停加速 {xbox}').click()
+    expect(page.get_by_text('暂停待应用')).to_be_visible()
+    assert not requests
+    apply(page)
+    expect(page.get_by_text('已暂停加速', exact=True)).to_be_visible()
+    assert json.loads(requests[-1]['extra']) == {'paused_devices': xbox}
+    assert state['running'] and state['device_routes'] == route
+    page.get_by_role('button', name=f'暂停加速 {second}').click()
+    apply(page)
+    expect(page.get_by_text('所有设备已暂停', exact=True)).to_be_visible()
+    assert not state['running'] and state['enabled']
+    page.get_by_role('button', name=f'继续加速 {xbox}').click()
+    expect(page.get_by_text('继续加速待应用')).to_be_visible()
+    apply(page)
+    expect(page.get_by_text('服务运行中', exact=True)).to_be_visible()
+    assert state['paused_devices'] == second and state['device_routes'] == route
+    assert state['ipv6_devices'] == initial['ipv6_devices'] and state['client'] == f'{xbox},{second}'
+    page.close()
+
+
+def check_favorite_nodes(browser, theme):
+    ip = '93.184.216.21'
+    page = browser.new_page(viewport={'width': 390, 'height': 800})
+    state = initial.copy()
+    serve_luci(page, theme, state, [], [])
+    page.goto(base_url + '/speed')
+    page.get_by_role('button', name=f'收藏节点 {ip}').click()
+    dialog = page.get_by_role('dialog', name='收藏节点')
+    dialog.get_by_label('节点备注').fill('晚上常用')
+    dialog.get_by_role('button', name='保存收藏').click()
+    expect(page.get_by_text('晚上常用', exact=True)).to_be_visible()
+    page.reload()
+    only_favorites = page.get_by_role('checkbox', name='仅显示收藏节点')
+    only_favorites.check()
+    expect(page.get_by_text('晚上常用', exact=True)).to_be_visible()
+    source = page.get_by_label('在线 IP 来源')
+    source.select_option('cn2')
+    expect(page.get_by_text('当前测速目标暂无收藏节点。')).to_be_visible()
+    source.select_option('cn1')
+    page.get_by_role('checkbox', name=f'选择 {ip}').check()
+    page.get_by_role('button', name='开始测速').click()
+    expect(page.get_by_text('测速完成', exact=False)).to_be_visible()
+    assert state['_probes'][-1]['ip'] == ip and state['_probes'][-1]['group'] == 'main'
+    page.get_by_role('button', name=f'编辑收藏 {ip}').click()
+    expect(dialog.get_by_label('节点备注')).to_have_value('晚上常用')
+    dialog.get_by_role('button', name='取消收藏').click()
+    expect(page.get_by_text('当前测速目标暂无收藏节点。')).to_be_visible()
     page.close()
 
 
@@ -493,10 +543,14 @@ with sync_playwright() as playwright:
     print('PASS: service address notice is independent and a confirmed device move keeps the full draft profile')
     check_about(browser, bootstrap)
     print('PASS: About shows update times and release notes directly, confirms upgrades and reconnects during installation')
-    backup = check_config_tools(browser, bootstrap)
-    print('PASS: device diagnosis matches IPv6 activity, and backup validates and restores through the LuCI draft')
+    backup = check_config_backup(browser, bootstrap)
+    print('PASS: backup validates and restores through the LuCI draft')
     check_cross_subnet_backup(browser, bootstrap, backup)
     print('PASS: backup matches MACs across LAN subnets and reconfirms a changed address before loading the draft')
+    check_device_pause(browser, bootstrap)
+    print('PASS: LuCI pauses and resumes individual devices through the draft, including when all are paused')
+    check_favorite_nodes(browser, bootstrap)
+    print('PASS: favorite nodes and notes persist, stay in their target group, and can be tested or removed')
     context = browser.new_context()
 
     # Exercise the primary LuCI workflow before simulating configuration failures.

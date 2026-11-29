@@ -333,23 +333,6 @@
 	max-width: min(42rem, 100%);
 }
 
-#modal_overlay .xb-device-diagnostics dl {
-	display: grid;
-	grid-template-columns: min(42%, 12rem) minmax(0, 1fr);
-	gap: .5rem .75rem;
-	overflow-wrap: anywhere;
-}
-
-#modal_overlay .xb-device-diagnostics dd {
-	margin: 0;
-}
-
-#modal_overlay .xb-device-diagnostics h5 {
-	margin-block: 1rem .625rem;
-	padding: 0;
-	font-weight: 600;
-}
-
 .xb-device-editor .cbi-value-title {
 	width: min(14rem, 34%);
 }
