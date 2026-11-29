@@ -136,6 +136,28 @@ assert_rpc_error device_routes configure '{"extra":"{\"device_routes\":\"192.0.2
 assert_rpc_error cdn_family configure '{"extra":"{\"device_routes\":\"192.0.2.2/0//2606:4700::1111///////\"}"}'
 assert_rpc_error ipv6_cdn configure '{"extra":"{\"device_routes\":\"192.0.2.3/0////2606:4700::1111/////\"}"}'
 assert_rpc_error ipv6_filter configure '{"extra":"{\"device_routes\":\"192.0.2.2/1//93.184.216.30///////\"}"}'
+before_backup=$(uci_test export xboxdownload_openwrt)
+rpc status </dev/null | python3 -c '
+import json, sys
+from pathlib import Path
+status = json.load(sys.stdin)
+keys = "client main_ip legacy_ip upstream probe_domain global_ip app_ip ps_ip ns_ip ea_ip battle_ip mode filter_aaaa log_mode log_path ipv6_devices device_routes".split()
+settings = {key: status[key] for key in keys}
+variants = {
+    "valid": settings,
+    "off_lan": dict(settings, client="192.0.3.2", ipv6_devices="", device_routes=""),
+    "bad_route": dict(settings, device_routes="192.0.2.2/0//2606:4700::1111///////"),
+    "bad_type": dict(settings, filter_aaaa=0),
+}
+for name, value in variants.items():
+    (Path(sys.argv[1]) / ("backup-" + name + ".json")).write_text(json.dumps({"settings": json.dumps(value)}))
+' "$lab"
+assert_rpc_error '' validate_backup "$(cat "$lab/backup-valid.json")"
+assert_rpc_error client_subnet validate_backup "$(cat "$lab/backup-off_lan.json")"
+assert_rpc_error cdn_family validate_backup "$(cat "$lab/backup-bad_route.json")"
+assert_rpc_error invalid validate_backup "$(cat "$lab/backup-bad_type.json")"
+[ "$(uci_test export xboxdownload_openwrt)" = "$before_backup" ]
+echo 'PASS: backup validation checks complete device routes and current LAN without writing settings'
 assert_rpc_error '' configure '{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"{\"ipv6_devices\":\"\",\"device_routes\":\"\"}"}'
 echo 'PASS: custom device routes round-trip and reject incompatible or unselected rows'
 

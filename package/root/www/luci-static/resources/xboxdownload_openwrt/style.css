@@ -112,6 +112,51 @@
 	margin-block-end: 1rem;
 }
 
+.xb-app .xb-address-notice {
+	margin-block-end: 1rem;
+}
+
+.xb-app .xb-address-notice:empty {
+	display: none;
+}
+
+.xb-app .xb-address-changes {
+	white-space: pre-line;
+	overflow-wrap: anywhere;
+}
+
+.xb-app .xb-backup {
+	margin-block-start: 1rem;
+}
+
+.xb-app .xb-backup-body {
+	padding: .875rem 1rem;
+}
+
+.xb-app .xb-backup-body > p {
+	margin: 0 0 .75rem;
+	padding: 0;
+}
+
+#modal_overlay > .modal.xb-backup-modal input[type="file"] {
+	max-width: 100%;
+}
+
+#modal_overlay .xb-config-preview {
+	overflow-wrap: anywhere;
+}
+
+#modal_overlay .xb-backup-actions {
+	display: flex;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	gap: .5rem;
+}
+
+#modal_overlay .xb-backup-modal [hidden] {
+	display: none !important;
+}
+
 .xb-app :is(#cbi-xboxdownload-overview, #cbi-xboxdownload-downloads, .xb-about-output) .cbi-section-node {
 	padding-block-start: .75rem;
 }
@@ -286,6 +331,23 @@
 
 #modal_overlay > .modal.xb-device-modal {
 	max-width: min(42rem, 100%);
+}
+
+#modal_overlay .xb-device-diagnostics dl {
+	display: grid;
+	grid-template-columns: min(42%, 12rem) minmax(0, 1fr);
+	gap: .5rem .75rem;
+	overflow-wrap: anywhere;
+}
+
+#modal_overlay .xb-device-diagnostics dd {
+	margin: 0;
+}
+
+#modal_overlay .xb-device-diagnostics h5 {
+	margin-block: 1rem .625rem;
+	padding: 0;
+	font-weight: 600;
 }
 
 .xb-device-editor .cbi-value-title {

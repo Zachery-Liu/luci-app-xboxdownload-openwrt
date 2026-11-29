@@ -1,6 +1,6 @@
 import json
 import os
-from ipaddress import ip_address, ip_network
+from ipaddress import ip_address, ip_interface
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -57,11 +57,17 @@ release_notes = (
 def configure_reply(state, call, requests):
     import json
     object_name, method, args = (call.get('params') or [None, None, None, {}])[1:]
+    lan = ip_interface(state.get('_lan', '192.168.1.1/24'))
+
+    def lan_client(address):
+        host = ip_address(address)
+        return host in lan.network and host not in (lan.ip, lan.network.network_address, lan.network.broadcast_address)
+
     data = {}
     if object_name == 'network.interface.lan':
-        data = {'ipv4-address': [{'address': '192.168.1.1', 'mask': 24}]}
+        data = {'ipv4-address': [{'address': str(lan.ip), 'mask': lan.network.prefixlen}]}
     elif method == 'getHostHints':
-        data = hints
+        data = state.get('_hints', hints)
     elif method == 'status':
         data = state.copy()
     elif method == 'update_status':
@@ -99,12 +105,13 @@ def configure_reply(state, call, requests):
     elif method == 'configure_status':
         assert args['job'] == 'test0001'
         data = {'pending': True} if state.pop('_pending_apply', False) else {'error': ''}
+    elif method == 'validate_backup':
+        settings = json.loads(args['settings'])
+        data = {'error': 'client_subnet' if any(not lan_client(ip) for ip in
+                                              settings['client'].split(',') if ip) else ''}
     elif method == 'validate_addresses':
         if args['kind'] == 'client':
-            host = ip_address(args['addresses'])
-            lan = ip_network('192.168.1.0/24')
-            data = {'error': '' if host in lan and str(host) not in
-                    ('192.168.1.0', '192.168.1.1', '192.168.1.255') else 'client_subnet'}
+            data = {'error': '' if lan_client(args['addresses']) else 'client_subnet'}
         else:
             data = {'error': '' if all(ip_address(value).is_global for value in args['addresses'].splitlines())
                     else 'cdn'}
@@ -295,6 +302,10 @@ def check_about(browser, theme):
     expect(logs).to_be_visible()
     expect(about.get_by_text('安装包未通过项目发布签名验证。')).to_be_visible()
     expect(logs).to_be_hidden()
+    about.get_by_role('button', name='查看本次日志').click()
+    expect(logs.get_by_role('textbox', name='安装输出')).to_have_value('(1/1) Upgrading luci-app-xboxdownload-openwrt')
+    about.get_by_role('button', name='收起日志').click()
+    expect(logs).to_be_hidden()
     state['_update_outcome'] = 'done'
     about.get_by_role('button', name='检查更新').click()
     about.get_by_role('button', name='安装更新').click()
@@ -317,12 +328,175 @@ def check_about(browser, theme):
     page.close()
 
 
+def check_device_address_change(browser, theme):
+    old_ip, first_ip, next_ip = '192.168.1.156', '192.168.1.157', '192.168.1.158'
+    mac = '02:00:00:00:00:56'
+    route = '/0/8.8.8.8///2606:4700::1111/////'
+    state = dict(initial, device_routes=old_ip + route, _hints=hints.copy())
+    state['_hints'][mac] = device = dict(hints[mac], ipaddrs=[first_ip])
+    state['_hints']['02:00:00:00:00:57'] = {'name': '新占用者', 'ipaddrs': [old_ip]}
+    requests = []
+    page = browser.new_page(viewport={'width': 390, 'height': 900})
+    serve_luci(page, theme, state, requests, [])
+    page.goto(base_url + '/service')
+    service_status = page.get_by_role('region', name='服务状态')
+    notice = page.get_by_role('region', name='设备地址变化')
+    expect(service_status.get_by_text('服务运行中')).to_be_visible()
+    expect(notice.locator('.alert-message.warning').get_by_role('heading', name='检测到设备新地址')).to_be_visible()
+    expect(notice.get_by_text(f'Xbox · {old_ip} → {first_ip}')).to_be_visible()
+    expect(notice.locator('strong')).to_have_text(first_ip)
+    expect(notice.get_by_text('请确认新 IP 并「保存并应用」，让 IPv4 加速规则使用新地址。')).to_be_visible()
+    expect(service_status.get_by_text(first_ip, exact=False)).to_have_count(0)
+    notice.get_by_role('button', name='去确认新地址').click()
+    move = page.get_by_role('button', name=f'使用新地址 {first_ip}')
+    move.click()
+    dialog = page.get_by_role('dialog', name='更新设备地址')
+    expect(dialog.get_by_text(f'IPv4 地址由 {old_ip} 改为 {first_ip}。')).to_be_visible()
+    dialog.get_by_role('button', name='取消').click()
+    expect(move).to_be_visible()
+    page.locator('#tabmenu').get_by_role('link', name='服务', exact=True).click()
+    notice.get_by_role('button', name='关闭').click()
+    expect(notice).to_be_hidden()
+    page.locator('#tabmenu').get_by_role('link', name='设备', exact=True).click()
+    move.click()
+    device['ipaddrs'] = [first_ip, next_ip]
+    dialog.get_by_role('button', name='确认使用新地址').click()
+    expect(dialog.get_by_role('alert')).to_have_text('设备地址记录已变化，请刷新列表后重新确认。')
+    assert state['client'] == old_ip and not requests
+    dialog.get_by_role('button', name='取消').click()
+    expect(page.get_by_text('发现多个候选地址，请编辑设备确认')).to_be_visible()
+    expect(move).to_have_count(0)
+    device['ipaddrs'] = [next_ip]
+    page.get_by_role('button', name='刷新设备').click()
+    next_move = page.get_by_role('button', name=f'使用新地址 {next_ip}')
+    expect(next_move).to_be_visible()
+    page.locator('#tabmenu').get_by_role('link', name='服务', exact=True).click()
+    expect(notice.get_by_text(f'Xbox · {old_ip} → {next_ip}')).to_be_visible()
+    notice.get_by_role('button', name='去确认新地址').click()
+    next_move.click()
+    dialog.get_by_role('button', name='确认使用新地址').click()
+    expect(page.get_by_text('新地址已载入草稿，请「保存并应用」。')).to_be_visible()
+    expect(page.get_by_role('button', name=f'编辑设备 {next_ip}')).to_be_visible()
+    assert state['client'] == old_ip and not requests
+    page.locator('#tabmenu').get_by_role('link', name='服务', exact=True).click()
+    expect(notice).to_be_hidden()
+    apply(page)
+    expect(page.get_by_text('已保存并应用。')).to_be_visible()
+    assert state['client'] == next_ip and state['ipv6_devices'] == f'{next_ip}/{mac}/dns'
+    assert state['device_routes'] == next_ip + route and state['main_ip'] == initial['main_ip']
+    assert 'enabled' not in requests[-1]
+    page.close()
+
+
+def check_config_tools(browser, theme):
+    page = browser.new_page(viewport={'width': 320, 'height': 800})
+    state = dict(initial, log_mode='all', upstream='223.5.5.5')
+    state['log'] = ('17:15:00\tDNS AAAA\t2001:db8::56\tassets1.xboxlive.com\n'
+                    '17:14:55\tDNS A\t2001:db8::55\tother.example\n' + state['log'])
+    requests = []
+    serve_luci(page, theme, state, requests, [])
+    page.goto(base_url + '/devices')
+    page.get_by_role('button', name='检查加速 192.168.1.156').click()
+    diagnosis = page.get_by_role('dialog', name='设备诊断')
+    expect(diagnosis.get_by_text('DNS 接管规则已启用', exact=True)).to_be_visible()
+    expect(diagnosis.get_by_text('保留 IPv6，接管 DNS · 已启用')).to_be_visible()
+    expect(diagnosis.get_by_text('220.194.72.94', exact=True)).to_be_visible()
+    expect(diagnosis.get_by_text('17:15:00 · 2001:db8::56 · assets1.xboxlive.com')).to_be_visible()
+    expect(diagnosis.get_by_text('other.example', exact=False)).to_have_count(0)
+    expect(diagnosis.get_by_text('HTTP 302', exact=True)).to_be_visible()
+    state['upstream_state'] = 'fallback'
+    diagnosis.get_by_role('button', name='刷新诊断').click()
+    expect(diagnosis.get_by_text('223.5.5.5 · 当前已切回系统 DNS')).to_be_visible()
+    diagnosis.get_by_role('button', name='关闭').click()
+    page.locator('#tabmenu').get_by_role('link', name='服务', exact=True).click()
+    field(page).fill('93.184.216.30')
+    with page.expect_download() as exported:
+        page.get_by_role('button', name='导出配置').click()
+    backup = json.loads(exported.value.path().read_text(encoding='utf-8'))
+    assert backup['format'] == 'xboxdownload-openwrt' and backup['version'] == 1
+    assert backup['settings']['main_ip'] == initial['main_ip'] and 'enabled' not in backup['settings']
+    page.get_by_role('button', name='导入配置').click()
+    dialog = page.get_by_role('dialog', name='导入配置')
+    file_input = dialog.get_by_label('选择配置备份')
+
+    def select_file(candidate):
+        file_input.set_input_files({'name': 'backup.json', 'mimeType': 'application/json',
+                                    'buffer': json.dumps(candidate).encode()})
+
+    select_file(dict(backup, version=2))
+    expect(dialog.get_by_text('配置备份的格式或版本不受支持。')).to_be_visible()
+    select_file(dict(backup, settings=dict(backup['settings'], client='192.168.2.155')))
+    expect(dialog.get_by_text('备份中的设备 192.168.2.155 缺少 MAC 地址，无法自动匹配。')).to_be_visible()
+    expect(dialog.get_by_role('button', name='载入草稿')).to_be_disabled()
+    route = '192.168.1.155/0//93.184.216.30///////'
+    settings = dict(backup['settings'], client='192.168.1.155', main_ip='93.184.216.31',
+                    ipv6_devices='192.168.1.155/02:00:00:00:00:55/dns', device_routes=route)
+    select_file(dict(backup, settings=settings))
+    expect(dialog.get_by_text('校验通过。')).to_be_visible()
+    expect(dialog.get_by_text('设备 IPv4：192.168.1.155')).to_be_visible()
+    dialog.get_by_role('button', name='载入草稿').click()
+    expect(field(page)).to_have_value('93.184.216.31')
+    assert not requests
+    apply(page)
+    expect(page.get_by_text('已保存并应用。')).to_be_visible()
+    assert state['client'] == '192.168.1.155' and state['device_routes'] == route
+    assert 'enabled' not in requests[-1] and state['enabled']
+    page.close()
+    return backup
+
+
+def check_cross_subnet_backup(browser, theme, backup):
+    old_ip, first_ip, next_ip = '192.168.1.156', '192.168.31.88', '192.168.31.90'
+    mac = '02:00:00:00:00:56'
+    policy = f'/{mac}/dns'
+    route = '/0/8.8.8.8///2606:4700::1111/////'
+    settings = dict(backup['settings'], client=old_ip, ipv6_devices=old_ip + policy, device_routes=old_ip + route)
+    state = dict(initial, router='192.168.31.1', client='', ipv6_devices='', running=False, enabled=False,
+                 _lan='192.168.31.1/24', _hints={'02:00:00:00:00:55': dict(hints[mac], ipaddrs=['192.168.31.156'])})
+    requests = []
+    page = browser.new_page(viewport={'width': 320, 'height': 800})
+    serve_luci(page, theme, state, requests, [])
+    page.goto(base_url + '/service')
+    page.get_by_role('button', name='导入配置').click()
+    dialog = page.get_by_role('dialog', name='导入配置')
+    dialog.get_by_label('选择配置备份').set_input_files({
+        'name': 'backup.json', 'mimeType': 'application/json', 'buffer': json.dumps(dict(backup, settings=settings)).encode()
+    })
+    expect(dialog.get_by_text(f'未找到备份中的设备 {old_ip}。', exact=False)).to_be_visible()
+    expect(dialog.get_by_role('button', name='载入草稿')).to_be_disabled()
+    state['_hints'][mac] = device = dict(hints[mac], ipaddrs=[first_ip])
+    dialog.get_by_role('button', name='重新匹配设备').click()
+    expect(dialog.get_by_text(f'Xbox · {old_ip} → {first_ip}')).to_be_visible()
+    assert dialog.evaluate('node => node.scrollWidth <= node.clientWidth')
+    device['ipaddrs'] = [next_ip]
+    confirm = dialog.get_by_role('button', name='确认新地址并载入')
+    confirm.click()
+    expect(dialog.get_by_text('设备地址有变化，请重新确认。')).to_be_visible()
+    expect(dialog.get_by_text(f'Xbox · {old_ip} → {next_ip}')).to_be_visible()
+    assert not requests
+    confirm.click()
+    expect(page.get_by_text('已载入配置草稿。请核对后选择「保存并应用」。')).to_be_visible()
+    assert not requests and not state['client']
+    apply(page)
+    expect(page.get_by_text('已保存并应用。')).to_be_visible()
+    assert state['client'] == next_ip and state['ipv6_devices'] == next_ip + policy
+    assert state['device_routes'] == next_ip + route
+    assert 'enabled' not in requests[-1] and not state['enabled']
+    page.close()
+
+
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(channel=os.environ.get('PLAYWRIGHT_CHANNEL'), headless=True)
     check_mobile_service(browser, bootstrap)
     print('PASS: phone-width service fields fit and display full DNS addresses and device names')
+    check_device_address_change(browser, bootstrap)
+    print('PASS: service address notice is independent and a confirmed device move keeps the full draft profile')
     check_about(browser, bootstrap)
     print('PASS: About shows update times and release notes directly, confirms upgrades and reconnects during installation')
+    backup = check_config_tools(browser, bootstrap)
+    print('PASS: device diagnosis matches IPv6 activity, and backup validates and restores through the LuCI draft')
+    check_cross_subnet_backup(browser, bootstrap, backup)
+    print('PASS: backup matches MACs across LAN subnets and reconfirms a changed address before loading the draft')
     context = browser.new_context()
 
     # Exercise the primary LuCI workflow before simulating configuration failures.

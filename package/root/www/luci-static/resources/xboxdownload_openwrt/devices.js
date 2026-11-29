@@ -32,18 +32,24 @@ function lanDevices(hints, lan) {
 			return;
 		const ips = Array.isArray(hint.ipaddrs) ? hint.ipaddrs : hint.ipv4;
 		const ipv6 = Array.isArray(hint.ip6addrs) ? hint.ip6addrs : hint.ipv6;
+		const hardware = mac.toUpperCase();
 		if (!Array.isArray(ips))
 			return;
 		for (const ip of ips) {
 			const number = ipNumber(ip);
 			if (number == null || number >= 224 * 2 ** 24 || /^(0|127|169\.254)\./.test(ip) ||
-			    routerIPs.has(ip) || devices.has(ip) ||
+			    routerIPs.has(ip) ||
 			    !subnets.some(({ first, size }) => number >= first && number < first + size &&
 			        (size <= 2 || (number !== first && number !== first + size - 1))))
 				continue;
+			const previous = devices.get(ip);
+			if (previous) {
+				if (previous.mac !== hardware) previous.ambiguous = true;
+				continue;
+			}
 			const name = typeof hint.name === 'string' ? hint.name.trim() : '';
 			devices.set(ip, {
-				name: name || '未命名设备', mac: mac.toUpperCase(), number: number,
+				name: name || '未命名设备', mac: hardware, number: number,
 				ipv6: Array.isArray(ipv6) ? ipv6.filter(value => typeof value === 'string' && value.includes(':')) : []
 			});
 		}
@@ -51,10 +57,13 @@ function lanDevices(hints, lan) {
 	return devices;
 }
 
+function logRows(log) {
+	return (log || '').split('\n').map(line => line.split('\t')).filter(row => row.length === 4);
+}
+
 function latestRedirects(log) {
 	const hits = new Map();
-	for (const line of (log || '').split('\n')) {
-		const [time, type, ip, detail] = line.split('\t');
+	for (const [time, type, ip, detail] of logRows(log)) {
 		if (type !== 'HTTP 302' || !detail || hits.has(ip))
 			continue;
 		const domains = /^([a-z0-9.-]+) -> ([a-z0-9.-]+)(?:\/|$)/i.exec(detail);
@@ -99,20 +108,30 @@ function button(label, style, description) {
 	}, [label]);
 }
 
+function clientAddressError(code) {
+	if (code === 'client_subnet') return '请输入路由器 LAN 子网内可用的设备 IPv4 地址。';
+	if (code === 'client') return '请输入有效的设备 IPv4 地址。';
+	return '无法校验 LAN IPv4 子网，请检查 LAN 状态后重试。';
+}
+
 return baseclass.extend({
-	render: async function(initial, validateAddresses, nodeLabels, deviceNameHelp) {
+	logRows,
+	render: async function(initial, validateAddresses, nodeLabels, deviceNameHelp, getStatus) {
 		const routeKeys = ['filter_aaaa', 'upstream', ...Object.keys(nodeLabels)];
 		let entries = selectedDevices(initial, routeKeys);
 		const table = new ui.Table(['设备', 'IPv4', 'MAC 地址', 'IPv6 策略', '操作'], { sortable: false });
 		const tableNode = table.render();
 		tableNode.setAttribute('aria-label', '加速设备');
 		const add = button('新增设备', 'add');
+		const refreshList = button('刷新设备', 'action');
 		const count = E('span', { class: 'xb-muted' });
+		const discoveryNotice = E('p', { class: 'xb-muted', role: 'status', hidden: true });
 		const map = new form.JSONMap({ devices: {} });
 		const section = map.section(form.NamedSection, 'devices', 'devices', '加速设备');
 		section.option(form.DummyValue, '_table').render = () => E([
 			E('div', { class: 'xb-device-table', tabindex: 0, role: 'region', 'aria-label': '设备列表' }, [tableNode]),
-			E('div', { class: 'cbi-page-actions' }, [count, ' ', add])
+			discoveryNotice,
+			E('div', { class: 'cbi-page-actions' }, [count, ' ', refreshList, ' ', add])
 		]);
 		const element = await map.render();
 		element.id = 'cbi-xboxdownload-devices';
@@ -121,27 +140,61 @@ return baseclass.extend({
 		let pendingDiscovery = null;
 		let discoveryError = '';
 		let state = initial;
+		const writable = L.hasViewPermission() !== false;
+
+		function movedAddresses(ip, mac) {
+			if (!mac || discoveryError || discovered.get(ip)?.mac === mac) return [];
+			return addressesForMac(mac).map(([address]) => address);
+		}
+
+		function addressesForMac(mac) {
+			return Array.from(discovered).filter(([, host]) => host.mac === mac);
+		}
+
+		function targetAvailable(target) {
+			return !entries.has(target) && !discovered.get(target)?.ambiguous;
+		}
+
+		function addressCell(ip, profile, matches) {
+			const target = matches[0];
+			let notice;
+			if (matches.length > 1) notice = '发现多个候选地址，请编辑设备确认';
+			else if (target) notice = '发现新地址 ' + target;
+			else if (profile.mac && discovered.has(ip) && discovered.get(ip).mac !== profile.mac)
+				notice = 'MAC 不匹配，已跳过 IPv4 接管';
+			if (!notice) return ip;
+			const cell = E('div', {}, [ip, E('small', { class: 'xb-node' }, [notice])]);
+			if (matches.length === 1 && writable && targetAvailable(target)) {
+				const move = button('使用新地址', 'action', '使用新地址 ' + target);
+				move.addEventListener('click', () => confirmMove(ip, target, profile));
+				cell.append(move);
+			} else if (matches.length === 1) {
+				if (entries.has(target)) cell.append(E('small', { class: 'xb-node' }, '该地址已在设备列表中'));
+				else if (discovered.get(target)?.ambiguous)
+					cell.append(E('small', { class: 'xb-node' }, '路由器记录了多个 MAC，请确认设备'));
+			}
+			return cell;
+		}
 
 		function draw() {
 			count.textContent = entries.size + ' / ' + maxDevices + ' 台';
 			add.disabled = entries.size >= maxDevices;
 			const rows = Array.from(entries, ([ip, profile]) => {
 				const device = discovered.get(ip);
+				const matches = movedAddresses(ip, profile.mac);
+				const name = (matches.length === 1 && !discovered.get(matches[0]).ambiguous ? discovered.get(matches[0]) : device)?.name;
+				const diagnose = button('检查加速', 'action', '检查加速 ' + ip);
 				const edit = button('编辑', 'edit', '编辑设备 ' + ip);
 				const remove = button('移除', 'remove', '移除设备 ' + ip);
+				diagnose.addEventListener('click', () => openDiagnostic(ip));
 				edit.addEventListener('click', () => openEditor(ip));
 				remove.addEventListener('click', () => {
 					entries.delete(ip);
 					draw();
 				});
-				const moved = profile.mac && device?.mac !== profile.mac &&
-					Array.from(discovered).find(([address, item]) => address !== ip && item.mac === profile.mac)?.[0];
-				const conflict = profile.mac && device?.mac && device.mac !== profile.mac;
-				const address = moved ? E('span', {}, [ip, E('small', { class: 'xb-node' }, ['发现新地址 ' + moved + '，请编辑设备'])]) :
-					conflict ? E('span', {}, [ip, E('small', { class: 'xb-node' }, ['MAC 不匹配，已跳过 IPv4 接管'])]) : ip;
 				const policy = profile.route ? E('div', {}, [modes[profile.mode], E('small', { class: 'xb-node' }, ['自定义线路'])]) : modes[profile.mode];
-				return [device?.name || '未命名设备', address, profile.mac || device?.mac || '—', policy,
-					E('div', { class: 'xb-row' }, [edit, remove])];
+				return [name || '未命名设备', addressCell(ip, profile, matches), profile.mac || device?.mac || '—', policy,
+					E('div', { class: 'xb-row' }, [diagnose, edit, remove])];
 			});
 			table.update(rows, '尚未添加设备。').querySelectorAll('th[data-sortable-row]')
 				.forEach(th => th.removeAttribute('data-sortable-row'));
@@ -152,16 +205,170 @@ return baseclass.extend({
 			if (!pendingDiscovery) {
 				started = true;
 				discoveryError = '';
+				refreshList.disabled = true;
+				discoveryNotice.hidden = true;
 				pendingDiscovery = Promise.all([getHints(), getLan()]).then(([hints, lan]) => {
 					discovered = lanDevices(hints, lan);
 				}).catch(() => {
 					discoveryError = '读取局域网设备失败，可刷新或手动填写。';
 				}).finally(() => {
 					pendingDiscovery = null;
+					refreshList.disabled = false;
+					discoveryNotice.textContent = discoveryError;
+					discoveryNotice.hidden = !discoveryError;
 					draw();
 				});
 			}
 			return pendingDiscovery;
+		}
+
+		async function remapBackup(settings) {
+			const addresses = Array.from(new Set(settings.client.split(/[\s,]+/).filter(Boolean)));
+			const saved = profiles(settings.ipv6_devices);
+			const [checks] = await Promise.all([
+				Promise.all(addresses.map(ip => validateAddresses('client', ip).catch(() => null))), refreshDevices()
+			]);
+			if (discoveryError) throw new Error(discoveryError);
+			const mapped = new Map();
+			const changes = [];
+			for (const [index, ip] of addresses.entries()) {
+				const code = checks[index]?.error;
+				if (code !== '' && code !== 'client_subnet') throw new Error(clientAddressError(code));
+				const mac = saved.get(ip)?.mac;
+				const current = discovered.get(ip);
+				const candidates = mac ? addressesForMac(mac) : [];
+				if (code === '' && (!mac || (current?.mac === mac && !current.ambiguous) || (!current && !candidates.length))) {
+					mapped.set(ip, ip);
+					continue;
+				}
+				if (!mac) throw new Error('备份中的设备 ' + ip + ' 缺少 MAC 地址，无法自动匹配。');
+				if (!candidates.length) throw new Error('未找到备份中的设备 ' + ip + '。请让设备连接当前 LAN 后重新匹配。');
+				if (candidates.length !== 1 || candidates[0][1].ambiguous)
+					throw new Error('备份中的设备 ' + ip + ' 有多个可能的地址，请核对 LAN 后重新匹配。');
+				const [target, host] = candidates[0];
+				mapped.set(ip, target);
+				changes.push({ ip, target, name: host.name });
+			}
+			const targets = Array.from(mapped.values());
+			if (new Set(targets).size !== targets.length) throw new Error('多台设备匹配到了同一个 IP，请核对 LAN 后重新匹配。');
+			const remapRows = value => value.split(',').map(row => {
+				const separator = row.indexOf('/');
+				const target = separator < 0 ? null : mapped.get(row.slice(0, separator));
+				return target ? target + row.slice(separator) : row;
+			}).join(',');
+			return { settings: { ...settings, client: targets.join(','),
+				ipv6_devices: remapRows(settings.ipv6_devices), device_routes: remapRows(settings.device_routes) }, changes };
+		}
+
+		function confirmMove(original, target, profile) {
+			const status = E('p', { class: 'xb-error', role: 'alert' });
+			const cancel = button('取消', 'neutral');
+			const confirm = button('确认使用新地址', 'positive');
+			function available() {
+				const addresses = movedAddresses(original, profile.mac);
+				return entries.get(original) === profile && addresses.length === 1 && addresses[0] === target && targetAvailable(target);
+			}
+			const active = () => status.isConnected && document.body.classList.contains('modal-overlay-active');
+			cancel.addEventListener('click', () => ui.hideModal());
+			confirm.addEventListener('click', async () => {
+				confirm.disabled = true;
+				status.textContent = '';
+				try {
+					await refreshDevices();
+					if (!active()) return;
+					if (discoveryError) throw new Error('无法重新核对设备地址，请稍后重试。');
+					if (!available()) throw new Error('设备地址记录已变化，请刷新列表后重新确认。');
+					const validation = await validateAddresses('client', target).catch(() => null);
+					if (!active()) return;
+					if (validation?.error !== '') throw new Error(clientAddressError(validation?.error));
+					if (!available()) throw new Error('设备地址记录已变化，请刷新列表后重新确认。');
+					entries = new Map(Array.from(entries, ([ip, entry]) => [ip === original ? target : ip, entry]));
+					ui.hideModal();
+					draw();
+					ui.addNotification(null, E('p', {}, '新地址已载入草稿，请「保存并应用」。'), 'info');
+				} catch (error) {
+					if (active()) status.textContent = error.message;
+				} finally {
+					confirm.disabled = false;
+				}
+			});
+			ui.showModal('更新设备地址', [
+				E('p', {}, ['IPv4 地址由 ', original, ' 改为 ', target, '。']),
+				E('p', {}, ['设备 MAC：', profile.mac]),
+				E('p', {}, '保留这台设备的自定义线路和 IPv6 策略。保存并应用后生效。'),
+				status, E('div', { class: 'right' }, [cancel, ' ', confirm])
+			], 'cbi-modal', 'xb-device-modal').setAttribute('aria-label', '更新设备地址');
+		}
+
+		function openDiagnostic(ip) {
+			const output = E('div', { class: 'xb-device-diagnostics', 'aria-live': 'polite' });
+			const refresh = button('刷新诊断', 'action');
+			const close = button('关闭', 'neutral');
+			const showRows = rows => E('dl', {}, rows.flatMap(([label, value]) => [
+				E('dt', {}, [label]), E('dd', {}, [value])
+			]));
+			const addressKey = value => value.toLowerCase().split('%')[0];
+			async function check() {
+				refresh.disabled = true;
+				output.textContent = '正在读取设备和服务状态…';
+				try {
+					const [data] = await Promise.all([getStatus(), refreshDevices()]);
+					if (typeof data?.running !== 'boolean') throw new Error('Invalid service status');
+					const profile = selectedDevices(data, routeKeys).get(ip);
+					const host = discovered.get(ip);
+					const name = (host?.name ? host.name + ' · ' : '') + ip;
+					if (!profile) {
+						output.replaceChildren(E('p', {}, [name]), E('p', {}, '该设备尚未应用。请先保存并应用配置。'));
+						return;
+					}
+					const mismatch = profile.mac && host && profile.mac !== host.mac;
+					const paused = ['unavailable', 'dns_unavailable'].includes(data.upstream_state);
+					const service = data.running ? '运行中' : !data.enabled ? '已停止' : paused ?
+						'已暂停，设备使用系统 DNS' : '尚未就绪';
+					const ipv4 = !data.dns_running ? '未接管' : mismatch ? '路由器发现的 MAC 与配置不同' : 'DNS 接管规则已启用';
+					const ipv6Active = { dns: data.ipv6_dns_active, block: data.ipv6_block_active }[profile.mode];
+					const ipv6 = modes[profile.mode] + (ipv6Active == null ? '' : data.running && ipv6Active ? ' · 已启用' : ' · 未启用');
+					const route = profile.route || data;
+					const defaultFallback = !profile.route && data.upstream_state === 'fallback';
+					const configured = Object.entries(nodeLabels).filter(([key]) => route[key])
+						.map(([key, label]) => [label, route[key]]);
+					const rows = [
+						['设备', name], ['服务', service], ['IPv4', ipv4], ['IPv6 策略', ipv6],
+						['下载线路', (profile.route ? '设备自定义' : '使用服务页设置') +
+							(data.mode === 'redirect' ? ' · DNS + HTTP 302' : ' · 仅 DNS 选点')],
+						['配置的上游 DNS', (route.upstream || '系统 DNS') + (defaultFallback ? ' · 当前已切回系统 DNS' : '')],
+						...configured
+					];
+					if (!route.global_ip && data.mode === 'redirect') rows.push(['Xbox com 下载', '符合规则的 HTTP 请求跳转到 CN']);
+					if (profile.mac) rows.push(['配置的 MAC 地址', profile.mac]);
+					if (mismatch) rows.push(['发现的 MAC 地址', host.mac]);
+					const known = profile.mac ? Array.from(discovered.values()).find(device => device.mac === profile.mac) : host;
+					const addresses = new Set((known?.ipv6 || []).map(addressKey));
+					if (!mismatch) addresses.add(ip);
+					const activity = logRows(data.log).filter(([, , address]) => addresses.has(addressKey(address)));
+					const dns = activity.find(([, type]) => type.startsWith('DNS '));
+					const redirect = activity.find(([, type]) => type === 'HTTP 302');
+					const recent = [dns, redirect].filter(Boolean).map(([time, type, address, detail]) =>
+						[type, [time, address, detail].join(' · ')]);
+					output.replaceChildren(showRows(rows), E('h5', {}, '最近命中'),
+						recent.length ? showRows(recent) : E('p', {}, data.log_mode === 'off' ? '日志记录已关闭。' :
+							'暂无这台设备的命中记录。发起一次下载后可刷新诊断。'),
+						E('p', { class: 'xb-muted' }, data.log_mode === 'http' ?
+							'当前仅记录 HTTP 302。DNS 查询可在日志设置中开启。' :
+							'命中记录只表示观察到请求，下载速度以设备显示为准。')
+					);
+					if (discoveryError) output.append(E('p', { class: 'xb-muted' }, [discoveryError]));
+				} catch (error) {
+					output.textContent = '无法读取服务状态，请稍后刷新诊断。';
+				} finally {
+					refresh.disabled = false;
+				}
+			}
+			refresh.addEventListener('click', check);
+			close.addEventListener('click', () => ui.hideModal());
+			ui.showModal('设备诊断', [output, E('div', { class: 'right' }, [close, ' ', refresh])],
+				'cbi-modal', 'xb-device-modal').setAttribute('aria-label', '设备诊断');
+			check();
 		}
 
 		async function openEditor(originalIP) {
@@ -348,10 +555,7 @@ return baseclass.extend({
 					    value !== mac.value.trim().replace(/-/g, ':').toUpperCase())
 						return;
 					if (validation?.error !== '') {
-						error.textContent = validation?.error === 'client_subnet' ?
-							'请输入路由器 LAN 子网内可用的设备 IPv4 地址。' :
-							validation?.error === 'client' ? '请输入有效的设备 IPv4 地址。' :
-							'无法校验 LAN IPv4 子网，请检查 LAN 状态后重试。';
+						error.textContent = clientAddressError(validation?.error);
 						address.focus();
 						return;
 					}
@@ -375,6 +579,7 @@ return baseclass.extend({
 		}
 
 		add.addEventListener('click', () => openEditor());
+		refreshList.addEventListener('click', refreshDevices);
 		draw();
 		return {
 			element,
@@ -382,6 +587,13 @@ return baseclass.extend({
 			selected: function() {
 				return Array.from(entries.keys()).filter(ip => ipNumber(ip) != null)
 					.map(ip => ({ ip, device: discovered.get(ip) }));
+			},
+			addressChanges: function() {
+				return Array.from(entries).flatMap(([ip, profile]) => {
+					const matches = movedAddresses(ip, profile.mac);
+					const next = discovered.get(matches[0]);
+					return matches.length === 1 && !next.ambiguous ? [{ ip, nextIP: matches[0], name: next.name }] : [];
+				});
 			},
 			values: function() {
 				return {
@@ -393,11 +605,12 @@ return baseclass.extend({
 				};
 			},
 			update: function(data) { state = data; },
+			remapBackup,
 			restoreDraft: function(settings) {
 				entries = selectedDevices(settings, routeKeys);
 				draw();
 			},
-			loadOnce: function() { if (!started) refreshDevices(); }
+			refresh: refreshDevices
 		};
 	}
 });

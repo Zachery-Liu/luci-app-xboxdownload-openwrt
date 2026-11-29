@@ -265,7 +265,7 @@ validate_settings() {
 	esac
 	client=$(normalize_clients "$client") || { printf client; return 1; }
 	[ "$enabled" = 0 ] || [ -n "$client" ] || { printf client; return 1; }
-	validate_client_subnets || return 1
+	validate_client_subnets "${1:-}" || return 1
 	normalized=$(normalize_ipv6_devices "$ipv6_devices") || { printf '%s' "$normalized"; return 1; }
 	valid_upstream "$upstream" || { printf upstream; return 1; }
 	if [ -n "$probe_domain" ]; then
@@ -298,7 +298,7 @@ validate_settings() {
 
 validate_client_subnets() {
 	local saved checked=$client address
-	if [ "$enabled" = 0 ]; then
+	if [ "$enabled" = 0 ] && [ "${1:-}" != all ]; then
 		# An offline or renumbered LAN must still allow stopping and removing saved devices.
 		config_get saved main client ''
 		saved=$(normalize_clients "$saved")

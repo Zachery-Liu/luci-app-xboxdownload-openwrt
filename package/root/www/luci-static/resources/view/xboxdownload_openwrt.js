@@ -8,6 +8,7 @@
 'require xboxdownload_openwrt.speed as speedTest';
 'require xboxdownload_openwrt.devices as devicePicker';
 'require xboxdownload_openwrt.about as aboutPage';
+'require xboxdownload_openwrt.backup as backupPanel';
 
 const getStatus = rpc.declare({ object: 'xboxdownload_openwrt', method: 'status', reject: true });
 const configure = rpc.declare({
@@ -19,6 +20,9 @@ const configureStatus = rpc.declare({
 });
 const validateAddresses = rpc.declare({
 	object: 'xboxdownload_openwrt', method: 'validate_addresses', params: ['kind', 'addresses'], reject: true
+});
+const validateBackup = rpc.declare({
+	object: 'xboxdownload_openwrt', method: 'validate_backup', params: ['settings'], reject: true
 });
 const clearLogs = rpc.declare({ object: 'xboxdownload_openwrt', method: 'clear_logs', expect: { '': {} } });
 const extraKeys = ['upstream', 'probe_domain', 'global_ip', 'app_ip', 'ps_ip', 'ns_ip', 'ea_ip', 'battle_ip',
@@ -211,13 +215,16 @@ return view.extend({
 
 		const devices = await devicePicker.render(initial, validateAddresses, nodeLabels, () =>
 			helpTooltip('如何查看 Xbox 设备名称',
-				'按手柄上的 Xbox 键，依次打开「档案和系统 → 设置 → 系统 → 主机信息 → 名称」。默认名称为 XBOX，改过名则以主机显示为准。'));
+				'按手柄上的 Xbox 键，依次打开「档案和系统 → 设置 → 系统 → 主机信息 → 名称」。默认名称为 XBOX，改过名则以主机显示为准。'), getStatus);
 		const status = E('strong', { class: 'xb-state', role: 'status' });
 		const serviceError = E('p', { class: 'xb-error', role: 'status' });
 		const primary = E('button', { class: 'cbi-button cbi-button-apply', type: 'button' });
 		const stop = E('button', { class: 'cbi-button cbi-button-negative', type: 'button' }, ['停止服务']);
 		const goDevices = E('button', { class: 'cbi-button cbi-button-add', type: 'button' }, ['添加设备']);
 		const manageDevices = E('button', { class: 'cbi-button cbi-button-action', type: 'button' }, ['管理设备']);
+		const viewAddressChanges = E('button', { class: 'cbi-button cbi-button-action', type: 'button' }, ['去确认新地址']);
+		const addressChanges = E('p', { class: 'xb-address-changes' });
+		const addressNotice = E('section', { class: 'xb-address-notice', 'aria-label': '设备地址变化', 'aria-live': 'polite' });
 		const overviewIPv4 = E('div', { class: 'xb-overview-values' });
 		const overviewIPv6 = E('div', { class: 'xb-overview-values' });
 		const overviewDevices = E('div', { class: 'xb-overview-values' });
@@ -284,8 +291,7 @@ return view.extend({
 			if (serviceError.textContent !== notice) serviceError.textContent = notice;
 			if (shown !== data.log) {
 				shown = data.log;
-				const rows = (data.log || '').split('\n')
-					.map(line => line.split('\t')).filter(row => row.length === 4)
+				const rows = devicePicker.logRows(data.log)
 					.map(([time, request, client, detail]) => [time, client, request, detail]);
 				logTable.update(rows, '暂无记录。').querySelectorAll('th[data-sortable-row]')
 					.forEach(th => th.removeAttribute('data-sortable-row'));
@@ -301,6 +307,20 @@ return view.extend({
 			overviewDevices.hidden = !selected.length;
 			showReadonlyValues(overviewDevices, selected.map(({ ip, device }) =>
 				device ? device.name + ' · ' + ip : ip));
+			const changes = devices.addressChanges().map(({ name, ip, nextIP }) => [name + ' · ' + ip + ' → ', nextIP]);
+			const text = changes.map(([prefix, ip]) => prefix + ip).join('\n');
+			if (addressChanges.textContent === text) return;
+			addressChanges.replaceChildren(...changes.flatMap(([prefix, ip], index) => [
+				(index ? '\n' : '') + prefix, E('strong', {}, [ip])
+			]));
+			addressNotice.replaceChildren();
+			if (changes.length) {
+				addressNotice.append(ui.addNotification('检测到设备新地址', [
+					addressChanges,
+					E('p', {}, '请确认新 IP 并「保存并应用」，让 IPv4 加速规则使用新地址。'),
+					viewAddressChanges
+				], 'warning'));
+			}
 		}
 
 		async function save(enabled, patch = {}) {
@@ -461,7 +481,21 @@ return view.extend({
 			E('div', {}, [status, serviceError]),
 			E('div', { class: 'xb-row' }, [goDevices, primary, stop])
 		]);
-		const service = E('div', {}, [overviewForm, downloadForm]);
+		const backup = backupPanel.render({
+			keys: ['client', 'main_ip', 'legacy_ip', ...extraKeys], defaults: settingDefaults,
+			read: getStatus, isUpdating: () => updating, writable: L.hasViewPermission() !== false,
+			validate: async settings => {
+				try {
+					const result = await validateBackup(JSON.stringify(settings));
+					return { code: result?.error, message: result?.error === '' ? '' : errors[result?.error] || '备份中的设置无效。' };
+				} catch (error) {
+					return { message: '无法在路由器上验证配置，请稍后重试。' };
+				}
+			},
+			remap: devices.remapBackup,
+			restore: settings => { restoreFields(settings); updateControls(); }
+		});
+		const service = E('div', {}, [addressNotice, overviewForm, downloadForm, backup]);
 		const about = await aboutPage.render(L.resource('xboxdownload_openwrt/logo.svg'), () => {
 			if (updating) return '请等待配置操作完成后再安装更新。';
 			if (Object.keys(settingsPatch(fields(), formBase)).length || speed.settingsChanged())
@@ -487,10 +521,11 @@ return view.extend({
 			updateDeviceOverview();
 			updateControls();
 		});
-		service.addEventListener('cbi-tab-active', () => {
-			if (devices.selected().length) devices.loadOnce();
-		});
-		devices.element.addEventListener('cbi-tab-active', devices.loadOnce);
+		function refreshServiceDevices() {
+			if (!service.hidden && !updating && devices.selected().length) return devices.refresh();
+		}
+		service.addEventListener('cbi-tab-active', refreshServiceDevices);
+		devices.element.addEventListener('cbi-tab-active', devices.refresh);
 		const tabs = E('div', {}, Object.values(pages));
 		tabs.addEventListener('input', updateControls);
 		tabs.addEventListener('change', updateControls);
@@ -546,6 +581,7 @@ return view.extend({
 			devices.openEditor();
 		});
 		manageDevices.addEventListener('click', () => openTab('devices'));
+		viewAddressChanges.addEventListener('click', () => openTab('devices'));
 		if (pending && L.hasViewPermission() !== false) this.restoreSettings();
 		updateDeviceOverview();
 		update(initial);
@@ -555,6 +591,7 @@ return view.extend({
 			if (!updating)
 				return getStatus().then(function(data) { if (!updating && state === snapshot) update(data); });
 		}, 10);
+		poll.add(refreshServiceDevices, 30);
 		return app;
 	}
 });

@@ -145,7 +145,9 @@ return baseclass.extend({
 		const check = button('检查更新', 'action');
 		const install = button('安装更新', 'apply');
 		const reload = button('刷新页面', 'action');
+		const logToggle = button('查看本次日志', 'neutral');
 		const { panel: logs, textarea: output } = await renderLog();
+		logToggle.setAttribute('aria-controls', logs.id);
 		const notes = E('div', { class: 'xb-release-notes' });
 		const releaseNotes = E('section', { class: 'cbi-section', 'aria-labelledby': 'xb-release-notes-title', hidden: true }, [
 			E('h3', { id: 'xb-release-notes-title' }, '更新说明'),
@@ -171,13 +173,14 @@ return baseclass.extend({
 					E('dt', {}, '上次更新时间'), E('dd', {}, installedAt),
 					E('dt', {}, '最近检查时间'), E('dd', {}, checkedAt)
 				]),
-				E('div', { class: 'xb-row xb-update-actions' }, [check, install, reload]),
+				E('div', { class: 'xb-row xb-update-actions' }, [check, install, reload, logToggle]),
 				message
 			]),
 			logs, releaseNotes
 		]);
 		let release, busy = false, tracking = false, timer, failures = 0;
 		let requiresReload = false;
+		let hasFailureLog = false, showFailureLog = false;
 
 		function showMessage(text) {
 			message.textContent = text;
@@ -189,7 +192,10 @@ return baseclass.extend({
 			install.hidden = !writable || !release?.available || requiresReload;
 			install.disabled = busy || tracking;
 			reload.hidden = !requiresReload;
-			logs.hidden = !tracking;
+			logToggle.hidden = tracking || !hasFailureLog;
+			logToggle.textContent = showFailureLog ? '收起日志' : '查看本次日志';
+			logToggle.setAttribute('aria-expanded', String(showFailureLog));
+			logs.hidden = !tracking && !showFailureLog;
 		}
 
 		async function refresh() {
@@ -209,6 +215,8 @@ return baseclass.extend({
 				}
 				failures = 0;
 				tracking = Object.hasOwn(phases, state.phase);
+				hasFailureLog = state.phase === 'failed' && Boolean(state.log);
+				if (!hasFailureLog) showFailureLog = false;
 				if (tracking) showMessage(phases[state.phase]);
 				if (state.phase === 'done' && state.current === state.target) {
 					requiresReload ||= wasTracking;
@@ -276,6 +284,7 @@ return baseclass.extend({
 				if (!canInstall()) return;
 				busy = true;
 				tracking = true;
+				hasFailureLog = showFailureLog = false;
 				updateControls();
 				output.value = phases.checking;
 				showMessage(phases.checking);
@@ -299,7 +308,11 @@ return baseclass.extend({
 			ui.showModal('安装更新', [
 				E('p', {}, '将安装版本 ' + target + '。加速服务和 LuCI 连接可能会短暂中断。'),
 				E('div', { class: 'right' }, [cancel, ' ', confirm])
-			]);
+			]).setAttribute('aria-label', '安装更新');
+		});
+		logToggle.addEventListener('click', () => {
+			showFailureLog = !showFailureLog;
+			updateControls();
 		});
 		reload.addEventListener('click', () => location.reload());
 		pane.addEventListener('cbi-tab-active', refresh);
