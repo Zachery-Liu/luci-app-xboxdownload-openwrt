@@ -382,7 +382,7 @@ chroot "$root" /usr/sbin/dnsmasq -k -C /dev/null --no-resolv --interface=br-xbte
 children="$children $!"
 sleep 0.5
 chroot "$root" sh /tmp/generate.sh
-chroot "$root" /usr/share/xboxdownload_openwrt/supervise dual-stack-test 192.0.2.1 redirect '' '[fe80::1%br-xbtest]:15353' &
+chroot "$root" /usr/share/xboxdownload_openwrt/supervise dual-stack-test 192.0.2.1 redirect '' '[fe80::1%br-xbtest]:15353' '' 1 all &
 supervisor=$!
 children="$children $supervisor"
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -452,7 +452,10 @@ nsenter -t "$xbox" -n curl --noproxy '*' -sS -I --max-time 4 \
 	grep -qi '^Location: http://assets1.xboxlive.cn/game'
 rpc status </dev/null | python3 -c '
 import json, sys
-rows = [row.split("\t", 3)[1:] for row in json.load(sys.stdin)["log"].splitlines()]
+status = json.load(sys.stdin)
+assert status["stats"]["http_redirects"] == 1, status["stats"]
+assert "Service started in redirect mode" in status["service_log"], status["service_log"]
+rows = [row.split("\t", 3)[1:] for row in status["log"].splitlines()]
 queries = {(kind, addr.split("%", 1)[0], detail) for kind, addr, detail in rows if kind.startswith("DNS ")}
 assert ("DNS A", "192.0.2.2", "assets1.xboxlive.com") in queries, rows
 assert ("DNS A", "fe80::2", "assets1.xboxlive.com") in queries, rows
@@ -616,7 +619,9 @@ expect 93.184.216.50 "$xbox" @fd10::1 assets1.xboxlive.com A
 echo 'PASS: mixed per-device IPv6 policies, IPv4 acceleration, and startup/stop fallback'
 
 chroot "$root" sh /tmp/generate.sh '192.0.2.2,192.0.2.5'
-chroot "$root" /usr/share/xboxdownload_openwrt/supervise dual-stack-test 192.0.2.1 redirect '' '[fe80::1%br-xbtest]:15353' &
+printf 'off 0\n' > "$run/http-log"
+dns_before=$(cat "$run/stat-dns")
+chroot "$root" /usr/share/xboxdownload_openwrt/supervise dual-stack-test 192.0.2.1 redirect '' '[fe80::1%br-xbtest]:15353' '' 1 off &
 supervisor=$!
 children="$children $supervisor"
 for attempt in $(seq 1 25); do
@@ -630,6 +635,14 @@ expect_http 200
 expect 93.184.216.40 "$blocked" @fd10::1 ordinary.test A
 expect 2606:4700::1111 "$second" @fd10::1 assets1.xboxlive.com AAAA
 expect 192.0.0.8 "$other" @192.0.2.1 assets1.xboxlive.com A
+expect 93.184.216.41 "$second" @192.0.2.1 ordinary.test A +tcp
+dns_expected=$((dns_before + 3))
+for attempt in $(seq 1 25); do
+	[ "$(cat "$run/stat-dns")" -lt "$dns_expected" ] || break
+	sleep 0.2
+done
+[ "$(cat "$run/stat-dns")" = "$dns_expected" ]
+echo 'PASS: DNS totals include TCP and UDP with detailed logging off, excluding paused clients and probes'
 echo 'PASS: a paused device bypasses IPv4 DNS and HTTP interception and IPv6 policies while the other devices remain accelerated'
 kill "$supervisor"
 wait "$supervisor"

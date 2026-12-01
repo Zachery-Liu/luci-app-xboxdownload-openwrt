@@ -32,9 +32,6 @@ write_dns() {
 		printf 'server=%s#53\n' "$lan_ip"
 	fi
 	printf 'host-record=%s,%s\n' "$HEALTH_HOST" "$lan_ip"
-	if [ "$log_mode" = all ]; then
-		printf '%s\n' 'log-queries=extra' 'log-facility=local5' 'log-async=8'
-	fi
 	[ "$filter_aaaa" != 1 ] || printf '%s\n' 'filter-AAAA'
 
 	while read -r host target; do
@@ -259,7 +256,7 @@ report_error() {
 }
 
 prepare_instance() {
-	rm -f "$RUNDIR/ready" "$RUNDIR/owner" "$RUNDIR/error" "$UPSTREAM_STATE" &&
+	rm -f "$RUNDIR/ready" "$RUNDIR/owner" "$RUNDIR/error" "$RUNDIR/service-start" "$UPSTREAM_STATE" &&
 		printf '%s\n' "$1" > "$RUNDIR/instance"
 }
 
@@ -310,7 +307,7 @@ start_service() {
 	token=$(cat /proc/sys/kernel/random/uuid) || return 1
 	with_service_lock prepare_instance "$token" || return 1
 	procd_open_instance service
-	procd_set_param command "$DATA/supervise" "$token" "$lan_ip" "$mode" "$upstream" "$dns_ipv6" "$probe_domain" "$use_default_upstream"
+	procd_set_param command "$DATA/supervise" "$token" "$lan_ip" "$mode" "$upstream" "$dns_ipv6" "$probe_domain" "$use_default_upstream" "$log_mode"
 	procd_set_param respawn 3600 1 5
 	procd_set_param term_timeout 3
 	procd_set_param stderr 1
@@ -318,9 +315,15 @@ start_service() {
 }
 
 remove_instance() {
-	local stopped=0
-	rm -f "$RUNDIR/instance" "$RUNDIR/owner" "$RUNDIR/ready" "$RUNDIR/error" "$UPSTREAM_STATE" || stopped=1
+	local stopped=0 had_instance=0
+	[ ! -s "$RUNDIR/instance" ] || had_instance=1
+	rm -f "$RUNDIR/instance" "$RUNDIR/owner" "$RUNDIR/ready" "$RUNDIR/error" "$RUNDIR/service-start" "$UPSTREAM_STATE" || stopped=1
 	clear_rules || stopped=1
+	if [ "$stopped" = 0 ]; then
+		[ "$had_instance" = 0 ] || logger -t xboxdownload_openwrt 'Service stopped and interception removed'
+	else
+		logger -t xboxdownload_openwrt 'Could not stop the service or remove interception rules'
+	fi
 	return "$stopped"
 }
 

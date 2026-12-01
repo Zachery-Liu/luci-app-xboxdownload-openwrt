@@ -13,6 +13,7 @@ local_dns="127.0.0.1:$DNS_PORT"
 local_dns6=${5:-}
 probe_domain=${6:-}
 use_default_upstream=${7:-1}
+dns_log_mode=${8:-http}
 supervisor_pid=$$
 failure='A download service stopped; system DNS restored'
 
@@ -65,29 +66,48 @@ cleanup_listeners() {
 	with_service_lock remove_owned_rules 'Supervisor exited unexpectedly; system DNS restored'
 	[ -z "$dns_pid" ] || kill $dns_pid 2>/dev/null
 	[ -z "$http_pid" ] || kill "$http_pid" 2>/dev/null
+	[ -z "$stats_timer" ] || kill "$stats_timer" 2>/dev/null
+	if [ -n "$stats_pid" ]; then
+		wait $dns_pid 2>/dev/null
+		printf 'END dns stats\n' >&6
+		exec 6>&-
+	fi
 	wait
-	rm -f "$lease"
+	rm -f "$lease" "$lease.dns-log"
 }
 
 # The supervisor holds a private flock. Its release wakes this guard even after SIGKILL.
 # Serialize the listeners across respawns so a new instance cannot probe old sockets.
 guard_listeners() (
+	local address6=${local_dns6%\]:*}
 	trap - EXIT USR1 USR2
 	flock -x 7 || exit 1
 	current_instance || { rm -f "$lease"; exit 0; }
 	trap cleanup_listeners EXIT
 	trap 'exit 0' TERM INT
-	watch USR1 /usr/sbin/dnsmasq -k -C "$RUNDIR/dnsmasq.conf" 7>&- &
+	mkfifo -m 600 "$lease.dns-log" || exit 1
+	address6=${address6#\[}
+	address6=${address6%%%*}
+	awk -v path="$RUNDIR/stat-dns" -v initial="$(read_stat dns)" \
+		-v lan4="$lan_ip" -v lan6="$address6" -v mode="$dns_log_mode" \
+		-f "$DATA/dns-stats.awk" < "$lease.dns-log" 7>&- &
+	stats_pid=$!
+	exec 6>"$lease.dns-log"
+	(while sleep 2 6>&-; do printf '\n' >&6 || break; done) 7>&- &
+	stats_timer=$!
+	watch USR1 /usr/sbin/dnsmasq -k --log-queries=extra --log-facility=- \
+		-C "$RUNDIR/dnsmasq.conf" 2>&6 6>&- 7>&- &
 	dns_pid=$!
 	if [ -s "$DNS_PROFILES" ]; then
 		while read -r port _address _mac _policy _upstream; do
-			watch USR1 /usr/sbin/dnsmasq -k -C "$RUNDIR/dnsmasq.$port.conf" 7>&- &
+			watch USR1 /usr/sbin/dnsmasq -k --log-queries=extra --log-facility=- \
+				-C "$RUNDIR/dnsmasq.$port.conf" 2>&6 6>&- 7>&- &
 			dns_pid="$dns_pid $!"
 		done < "$DNS_PROFILES"
 	fi
 	if [ "$mode" = redirect ]; then
 		watch USR2 /usr/sbin/uhttpd -f -p "$lan_ip:$HTTP_PORT" \
-			-h "$DATA/http" -D -x /cgi-bin -E /cgi-bin/redirect -T 5 -t 5 -n 4 -N 32 7>&- &
+			-h "$DATA/http" -D -x /cgi-bin -E /cgi-bin/redirect -T 5 -t 5 -n 4 -N 32 6>&- 7>&- &
 		http_pid=$!
 	fi
 	: > "$lease.started"
@@ -184,7 +204,7 @@ reload_profile() {
 }
 
 check_dns_profile() {
-	local port=$1 policy=$2 preferred=$3 target server="127.0.0.1:$1" server6='' address6
+	local port=$1 policy=$2 preferred=$3 target previous server="127.0.0.1:$1" server6='' address6
 	dns_probe "$lan_ip:$port" && dns_tcp_probe "$lan_ip" "$port" || return 1
 	if [ "$policy" = dns ]; then
 		server6=${local_dns6%:*}:$port
@@ -204,8 +224,15 @@ check_dns_profile() {
 					[ "$target" != "$lan_ip" ] && forwarding_ready "$target" || return 1
 				fi
 			fi
-			if [ "$(cat "$RUNDIR/upstream.$port" 2>/dev/null)" != "server=$target" ]; then
+		previous=$(cat "$RUNDIR/upstream.$port" 2>/dev/null)
+		if [ "$previous" != "server=$target" ]; then
 				with_service_lock reload_profile "$port" "$target" || return 1
+			if [ "$target" = "$lan_ip" ]; then
+				increment_stat dns-fallback || logger -t xboxdownload_openwrt 'Could not record DNS fallback'
+				logger -t xboxdownload_openwrt "Device DNS profile on port $port fell back to system DNS"
+			elif [ "$target" = "$preferred" ] && [ "$previous" = "server=$lan_ip" ]; then
+				logger -t xboxdownload_openwrt "Device DNS profile on port $port restored its custom upstream"
+			fi
 				sleep 1
 			fi
 			public_dns_answer "$forwarding_host" "$server" || return 1
@@ -256,7 +283,12 @@ switch_upstream() {
 	reload_upstream "$1" || return 1
 	# dnsmasq reloads servers-file asynchronously after SIGHUP.
 	sleep 1
-	forwarding_through_plugin "$host" && return 0
+	if forwarding_through_plugin "$host"; then
+		if [ "$1" = "$lan_ip" ] && [ "$previous" != "$lan_ip" ]; then
+			increment_stat dns-fallback || logger -t xboxdownload_openwrt 'Could not record DNS fallback'
+		fi
+		return 0
+	fi
 	if ! reload_upstream "$previous"; then
 		failure='Could not set DNS upstream'
 		exit 1
@@ -464,6 +496,12 @@ http_ready() {
 
 prepare_supervisor() {
 	current_token || return 1
+	if [ "$(cat "$RUNDIR/stat-instance" 2>/dev/null)" = "$token" ]; then
+		increment_stat respawn || logger -t xboxdownload_openwrt 'Could not record abnormal restart'
+		logger -t xboxdownload_openwrt 'Supervisor restarted after an unexpected exit'
+	fi
+	printf '%s\n' "$token" > "$RUNDIR/stat-instance" || logger -t xboxdownload_openwrt 'Could not record supervisor instance'
+	router_uptime > "$RUNDIR/service-start" || logger -t xboxdownload_openwrt 'Could not record service start time'
 	rm -f "$RUNDIR/ready" "$UPSTREAM_STATE"
 	if ! clear_rules; then
 		printf '%s\n' "$RULE_CLEANUP_ERROR" > "$RUNDIR/error"
@@ -512,6 +550,7 @@ trap 'exit 1' USR1 USR2
 [ -z "$listener_error" ] || exit 1
 failure='Could not activate nftables rules'
 with_service_lock set_interception active "$active_upstream_state" || exit 1
+logger -t xboxdownload_openwrt "Service started in $mode mode"
 failure='A download service stopped; system DNS restored'
 intercepting=1
 origin_refresh_at=$(($(date +%s) + 120))

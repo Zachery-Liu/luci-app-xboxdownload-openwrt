@@ -28,14 +28,18 @@ log_path=0
 if [ -r /var/run/xboxdownload_openwrt/http-log ]; then
 	read -r log_mode log_path < /var/run/xboxdownload_openwrt/http-log
 fi
-# Keep the supervisor's local probe out of the device's download log.
-if [ "$log_mode" != off ] && { [ "$REMOTE_ADDR" != "$SERVER_ADDR" ] ||
-	[ "$REQUEST_URI" != '/__xboxdownload_openwrt_health?probe=302&path=%2F' ]; }; then
-	details="$host -> $target"
-	if [ "$log_path" = 1 ]; then
-		path=$(printf '%s' "${REQUEST_URI%%\?*}" | LC_ALL=C cut -c 1-160)
-		details="$details$path"
+# The health request uses the router address as both its source and destination.
+if [ "$REMOTE_ADDR" != "$SERVER_ADDR" ] ||
+	[ "$REQUEST_URI" != '/__xboxdownload_openwrt_health?probe=302&path=%2F' ]; then
+	. /usr/share/xboxdownload_openwrt/common.sh
+	increment_stat http || logger -t xboxdownload_openwrt 'Could not record HTTP redirect'
+	if [ "$log_mode" != off ]; then
+		details="$host -> $target"
+		if [ "$log_path" = 1 ]; then
+			path=$(printf '%s' "${REQUEST_URI%%\?*}" | LC_ALL=C cut -c 1-160)
+			details="$details$path"
+		fi
+		logger -t xboxdownload_openwrt "HTTP 302 $REMOTE_ADDR $details"
 	fi
-	logger -t xboxdownload_openwrt "HTTP 302 $REMOTE_ADDR $details"
 fi
 printf 'Status: 302 Found\r\nLocation: http://%s%s\r\nCache-Control: no-store\r\nContent-Length: 0\r\n\r\n' "$target" "$REQUEST_URI"

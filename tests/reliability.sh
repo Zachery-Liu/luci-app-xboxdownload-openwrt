@@ -127,15 +127,18 @@ cp "$lab/domains" "$data/domains"
 launch_supervisor healthy-redirect
 wait_value "$run/ready" healthy-redirect
 wait_value "$run/upstream-state" normal
+fallbacks_before=$(cat "$run/stat-dns-fallback" 2>/dev/null || printf 0)
 resolver_pid=$(cat "$run/dnsmasq.pid")
 [ "$(query first.ordinary.test)" = 93.184.216.20 ]
 kill "$preferred_dns"
 wait "$preferred_dns"
 wait_value "$run/upstream-state" fallback
+wait_value "$run/stat-dns-fallback" "$((fallbacks_before + 1))"
 [ "$(query second.ordinary.test)" = 93.184.216.10 ]
 launch_dns 192.0.2.9 93.184.216.20
 preferred_dns=$dns
 wait_value "$run/upstream-state" normal
+[ "$(cat "$run/stat-dns-fallback")" = "$((fallbacks_before + 1))" ]
 [ "$(query third.ordinary.test)" = 93.184.216.20 ]
 [ "$(cat "$run/dnsmasq.pid")" = "$resolver_pid" ]
 [ "$(query assets1.xboxlive.com)" = 192.0.0.8 ]
@@ -245,6 +248,7 @@ managed_pid() {
 run_init start
 instance=$(cat "$run/instance")
 wait_value "$run/ready" "$instance"
+respawns_before=$(cat "$run/stat-respawn" 2>/dev/null || printf 0)
 pid=$(managed_pid)
 [ "$pid" -gt 1 ]
 kill -KILL "$pid"
@@ -255,12 +259,15 @@ for attempt in $(seq 1 40); do
 done
 [ -n "$new_pid" ] && [ "$new_pid" != "$pid" ]
 wait_value "$run/ready" "$instance"
+[ "$(cat "$run/stat-respawn")" = "$((respawns_before + 1))" ]
+[ "$(cat "$run/service-start")" -ge 0 ]
 [ "$(query assets1.xboxlive.cn)" = 93.184.216.80 ]
 run_init reload
 previous=$instance
 instance=$(cat "$run/instance")
 [ "$instance" != "$previous" ]
 wait_value "$run/ready" "$instance"
+[ "$(cat "$run/stat-respawn")" = "$((respawns_before + 1))" ]
 run_init stop
 assert_rules_removed
 kill -KILL "$procd_pid"

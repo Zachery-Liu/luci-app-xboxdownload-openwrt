@@ -212,7 +212,8 @@ def field(page):
 
 def check_mobile_service(browser, theme):
     ipv6 = ['fd12:3456:789a:bcde:0123:4567:89ab:cdef', '2001:db8:1234:5678:9abc:def0:1111:2222', 'fe80::1']
-    state = dict(initial, lan_ipv6_dns='\n'.join(ipv6))
+    state = dict(initial, lan_ipv6_dns='\n'.join(ipv6), service_log='Supervisor restarted after an unexpected exit',
+                 stats=dict(dns_queries=42, http_redirects=7, uptime=62, dns_fallbacks=2, abnormal_restarts=1))
     device = hints['02:00:00:00:00:56']
     device_name = device['name']
     page = browser.new_page(viewport={'width': 320, 'height': 900}, is_mobile=True, has_touch=True)
@@ -222,6 +223,21 @@ def check_mobile_service(browser, theme):
         page.goto(base_url + '/service')
         overview = page.locator('#cbi-xboxdownload-overview')
         downloads = page.locator('#cbi-xboxdownload-downloads')
+        stats = page.get_by_role('region', name='运行统计')
+        expect(stats.locator('dt')).to_have_text([
+            'DNS 查询次数', 'HTTP 302 跳转次数', '本次服务运行时长', '加速设备', 'DNS 回退次数', '异常重启次数'
+        ])
+        expect(stats.locator('.xb-stat dd:first-of-type')).to_have_text([
+            '42', '7', '1 分 2 秒', '1/1', '2', '1'
+        ])
+        stats.get_by_role('link', name='查看插件日志').click()
+        expect(page.get_by_label('插件日志记录')).to_have_text(state['service_log'])
+        page.get_by_text('转发日志', exact=True).click()
+        expect(page.get_by_role('table').filter(has_text='HTTP 302')).to_be_visible()
+        page.get_by_text('插件日志', exact=True).click()
+        expect(page.get_by_label('插件日志记录')).to_be_visible()
+        page.go_back()
+        expect(stats).to_be_visible()
         expect(overview.get_by_role('button', name='管理设备')).to_be_visible()
         values = [state['router'], *ipv6, f"{device['name']} · {state['client']}"]
         for value in values:
@@ -229,6 +245,7 @@ def check_mobile_service(browser, theme):
         help_sizes = {}
         for width in (320, 412):
             page.set_viewport_size({'width': width, 'height': 900})
+            assert stats.evaluate('section => section.scrollWidth <= section.clientWidth'), width
             for section in (overview, downloads):
                 assert section.evaluate('section => section.scrollWidth <= section.clientWidth'), (width, section)
                 assert section.locator('.cbi-value').evaluate_all('''rows => rows.every(row => {

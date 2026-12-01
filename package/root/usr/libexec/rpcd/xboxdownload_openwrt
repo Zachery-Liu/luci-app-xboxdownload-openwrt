@@ -48,7 +48,7 @@ read_logs() {
 				sub(/^[^ ]+ /, "", details)
 				entries[(count++) % 32] = $4 "\tHTTP 302\t" $10 "\t" details
 			}
-			/local5\.[^ ]+ dnsmasq\[/ {
+			/local5\.[^ ]+ dnsmasq(\[|:)/ {
 				for (i = 8; i + 3 <= NF; i++) if ($i ~ /^query\[[^]]+\]$/ && $(i+2) == "from") {
 					remote = $(i+3)
 					address = tolower(remote)
@@ -67,8 +67,26 @@ clear_logs() {
 	if logger -t xboxdownload_openwrt 'LOG RESET'; then result ''; else result logging; fi
 }
 
+add_runtime_stats() {
+	local started now
+	json_add_object stats
+	json_add_int dns_queries "$(read_stat dns)"
+	json_add_int http_redirects "$(read_stat http)"
+	json_add_int dns_fallbacks "$(read_stat dns-fallback)"
+	json_add_int abnormal_restarts "$(read_stat respawn)"
+	if [ "$1" = true ] && [ -n "$2" ]; then
+		started=$(cat "$RUNDIR/service-start" 2>/dev/null)
+		now=$(router_uptime)
+		case "$started:$now" in
+			:*|*:|*[!0-9:]*) ;;
+			*) [ "$now" -lt "$started" ] || json_add_int uptime "$((now - started))" ;;
+		esac
+	fi
+	json_close_object
+}
+
 status() {
-	local key value routes wan6_state lan_ipv6_dns= advertised_dns= ipv6_block_active=0 ipv6_dns_active=0
+	local key value routes wan6_state lan_ipv6_dns= advertised_dns= ipv6_block_active=0 ipv6_dns_active=0 instance
 	load_settings
 	lan_ip=
 	lan_dev=
@@ -82,10 +100,11 @@ status() {
 	fi
 	services=$(ubus call service list '{"name":"xboxdownload_openwrt"}' 2>/dev/null) || services='{}'
 	service=$(jsonfilter -s "$services" -e '@.xboxdownload_openwrt.instances.service.running')
+	instance=$(cat "$RUNDIR/instance" 2>/dev/null)
 	dns=false
 	http=false
 	running=0
-	if [ "$service" = true ] && service_ready "$(cat "$RUNDIR/instance" 2>/dev/null)"; then
+	if [ "$service" = true ] && service_ready "$instance"; then
 		running=1
 		dns=true
 		[ "$mode" != redirect ] || http=true
@@ -124,6 +143,9 @@ status() {
 	done
 	json_add_string error "$(cat "$RUNDIR/error" 2>/dev/null)"
 	json_add_string log "$(read_logs)"
+	json_add_string service_log "$(logread -e 'xboxdownload_openwrt: ' 2>/dev/null |
+		grep -vE 'xboxdownload_openwrt: (HTTP 302 |LOG RESET$)' | tail -n 32)"
+	add_runtime_stats "$service" "$instance"
 	json_dump
 }
 

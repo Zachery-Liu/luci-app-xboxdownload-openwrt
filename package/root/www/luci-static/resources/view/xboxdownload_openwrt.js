@@ -137,6 +137,15 @@ function allDevicesPaused(state) {
 	return Boolean(state.client) && sameSetting('paused_devices', state.client, state.paused_devices);
 }
 
+function formatUptime(seconds) {
+	if (seconds == null) return '—';
+	const days = Math.floor(seconds / 86400);
+	const hours = Math.floor(seconds / 3600) % 24;
+	const minutes = Math.floor(seconds / 60) % 60;
+	return [days && days + ' 天', (days || hours) && hours + ' 小时', minutes + ' 分', seconds % 60 + ' 秒']
+		.filter(Boolean).join(' ');
+}
+
 function settingsPatch(settings, original) {
 	const patch = Object.fromEntries(Object.entries(settings).filter(([key, value]) =>
 		!sameSetting(key, value, original[key])));
@@ -177,6 +186,7 @@ return view.extend({
 		const logSettings = settingsSection('logging', null, initial);
 		const logTable = new ui.Table(['时间', '客户端 IP', '请求', '域名 / 跳转'], { sortable: false });
 		const log = E('div', { class: 'xb-log' }, [logTable.render()]);
+		const serviceLog = E('pre', { class: 'xb-service-log', tabindex: '0', 'aria-label': '插件日志记录' });
 		const clear = E('button', { class: 'cbi-button cbi-button-remove', type: 'button',
 			title: '仅重置此页显示，旧记录仍保留在系统日志中。' }, ['重置日志显示']);
 		const options = {};
@@ -198,12 +208,17 @@ return view.extend({
 			'可填写一个本网络允许解析且返回公网 IPv4 的域名。插件优先查询它，失败时再使用内置探针。').placeholder = '使用内置探针';
 		option(downloads, form.Flag, 'filter_aaaa', '过滤已选设备的 AAAA 应答',
 			'移除默认线路 DNS 应答中的 IPv6 地址。选择「保留 IPv6，接管 DNS」的设备仍会收到普通域名的 IPv6 地址。');
-		logSettings.tab('recent-logs', '最近日志');
+		logSettings.tab('recent-logs', '转发日志');
+		logSettings.tab('service-events', '插件日志');
 		logSettings.tab('log-settings', '日志设置');
 		const recentLogs = logSettings.taboption('recent-logs', form.DummyValue, '_recent_logs');
 		recentLogs.render = () => E([
 			log,
 			E('div', { class: 'cbi-page-actions' }, [E('small', { class: 'xb-muted' }, ['最多 32 条']), ' ', clear])
+		]);
+		logSettings.taboption('service-events', form.DummyValue, '_service_events').render = () => E([
+			serviceLog,
+			E('p', { class: 'xb-muted' }, ['显示最近 32 条插件运行事件。更多记录可在 OpenWrt「状态 → 系统日志」查看。'])
 		]);
 		const logMode = logSettings.taboption('log-settings', form.ListValue, 'log_mode', '记录范围');
 		logMode.default = 'http';
@@ -225,6 +240,22 @@ return view.extend({
 				'按手柄上的 Xbox 键，依次打开「档案和系统 → 设置 → 系统 → 主机信息 → 名称」。默认名称为 XBOX，改过名则以主机显示为准。'));
 		const status = E('strong', { class: 'xb-state', role: 'status' });
 		const serviceError = E('p', { class: 'xb-error', role: 'status' });
+		const viewServiceLog = E('a', { href: L.url(...viewPath.split('/'), 'logs') }, ['查看插件日志']);
+		const statLabels = {
+			dns_queries: 'DNS 查询次数', http_redirects: 'HTTP 302 跳转次数', uptime: '本次服务运行时长',
+			devices: '加速设备', dns_fallbacks: 'DNS 回退次数', abnormal_restarts: '异常重启次数'
+		};
+		const statValues = {};
+		const httpStatNote = E('small', { class: 'xb-muted' });
+		const stats = E('section', { class: 'cbi-section xb-stats', 'aria-labelledby': 'xb-stats-heading' }, [
+			E('div', { class: 'xb-stats-header' }, [E('h3', { id: 'xb-stats-heading' }, ['运行统计']), viewServiceLog]),
+			E('dl', { class: 'xb-stats-grid' }, Object.entries(statLabels).map(([key, label]) => {
+				statValues[key] = E('dd', {}, ['—']);
+				return E('div', { class: 'xb-stat' }, [
+					E('dt', {}, [label]), statValues[key], ...(key === 'http_redirects' ? [E('dd', {}, [httpStatNote])] : [])
+				]);
+			}))
+		]);
 		const primary = E('button', { class: 'cbi-button cbi-button-apply', type: 'button' });
 		const stop = E('button', { class: 'cbi-button cbi-button-negative', type: 'button' }, ['停止服务']);
 		const goDevices = E('button', { class: 'cbi-button cbi-button-add', type: 'button' }, ['添加设备']);
@@ -298,6 +329,26 @@ return view.extend({
 				data.running && data.upstream_state === 'fallback' ?
 					'自定义上游 DNS 无响应，普通域名已切回系统 DNS，下载加速继续运行。' : '';
 			if (serviceError.textContent !== notice) serviceError.textContent = notice;
+			const selected = normalizeClients(data.client || '').split(',').filter(Boolean);
+			const pausedDevices = normalizeClients(data.paused_devices || '').split(',');
+			const enabledDevices = data.enabled ? selected.filter(ip => !pausedDevices.includes(ip)).length : 0;
+			const counters = data.stats || {};
+			const number = value => value == null ? '—' : value.toLocaleString();
+			const values = {
+				dns_queries: number(counters.dns_queries),
+				http_redirects: data.mode === 'dns' ? '不适用' : number(counters.http_redirects),
+				uptime: formatUptime(counters.uptime),
+				devices: `${enabledDevices}/${selected.length}`,
+				dns_fallbacks: number(counters.dns_fallbacks),
+				abnormal_restarts: number(counters.abnormal_restarts)
+			};
+			for (const [key, value] of Object.entries(values)) {
+				if (statValues[key].textContent !== value) statValues[key].textContent = value;
+			}
+			httpStatNote.textContent = data.mode === 'dns' && counters.http_redirects
+				? '本次开机累计 ' + number(counters.http_redirects) + ' 次' : '';
+			const events = data.service_log || '暂无运行事件。';
+			if (serviceLog.textContent !== events) serviceLog.textContent = events;
 			if (shown !== data.log) {
 				shown = data.log;
 				const rows = devicePicker.logRows(data.log)
@@ -504,7 +555,7 @@ return view.extend({
 			remap: devices.remapBackup,
 			restore: settings => { restoreFields(settings); updateControls(); }
 		});
-		const service = E('div', {}, [addressNotice, overviewForm, downloadForm, backup]);
+		const service = E('div', {}, [addressNotice, stats, overviewForm, downloadForm, backup]);
 		const about = await aboutPage.render(L.resource('xboxdownload_openwrt/logo.svg'), () => {
 			if (updating) return '请等待配置操作完成后再安装更新。';
 			if (Object.keys(settingsPatch(fields(), formBase)).length || speed.settingsChanged())
@@ -590,6 +641,12 @@ return view.extend({
 			devices.openEditor();
 		});
 		manageDevices.addEventListener('click', () => openTab('devices'));
+		viewServiceLog.addEventListener('click', event => {
+			if (event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+			event.preventDefault();
+			openTab('logs');
+			logForm.querySelector('[data-tab="service-events"] > a')?.click();
+		});
 		viewAddressChanges.addEventListener('click', () => openTab('devices'));
 		if (pending && L.hasViewPermission() !== false) this.restoreSettings();
 		updateDeviceOverview();

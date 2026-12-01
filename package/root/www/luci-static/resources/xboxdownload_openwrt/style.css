@@ -112,6 +112,64 @@
 	margin-block-end: 1rem;
 }
 
+.xb-app .xb-stats {
+	padding: 1rem;
+}
+
+.xb-app .xb-stats-header {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	align-items: baseline;
+	gap: .5rem 1rem;
+}
+
+.xb-app .xb-stats-header h3 {
+	margin: 0;
+}
+
+.xb-app .xb-stats-grid {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: .75rem;
+	margin: .875rem 0 0;
+}
+
+.xb-app .xb-stat {
+	min-width: 0;
+	padding: .75rem;
+	border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+	border-radius: .375rem;
+	overflow-wrap: anywhere;
+}
+
+.xb-app .xb-stat dd {
+	margin: .25rem 0 0;
+}
+
+.xb-app .xb-stat dd:first-of-type {
+	font-size: 1.125em;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+
+.xb-app .xb-stat dd:has(small:empty) {
+	display: none;
+}
+
+.xb-app .xb-service-log {
+	max-height: 24rem;
+	overflow: auto;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+	.xb-app .xb-stats-grid {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
 .xb-app .xb-address-notice {
 	margin-block-end: 1rem;
 }

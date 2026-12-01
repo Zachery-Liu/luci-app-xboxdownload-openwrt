@@ -32,6 +32,26 @@ LEGACY_IPV6_KEYS="ipv6_dns ipv6_block ipv6_block_ip ipv6_block_mac"
 EXTRA_KEYS="upstream probe_domain global_ip app_ip ps_ip ns_ip ea_ip battle_ip mode filter_aaaa log_mode log_path ipv6_devices device_routes paused_devices"
 SETTINGS_KEYS="enabled client main_ip legacy_ip $EXTRA_KEYS"
 
+router_uptime() {
+	local uptime _rest
+	read -r uptime _rest < /proc/uptime && printf '%s\n' "${uptime%%.*}"
+}
+
+read_stat() {
+	local value
+	value=$(cat "$RUNDIR/stat-$1" 2>/dev/null)
+	case "$value" in ''|*[!0-9]*) value=0 ;; esac
+	printf '%s\n' "$value"
+}
+
+increment_stat() (
+	trap - EXIT
+	flock -x 5 || exit 1
+	value=$(read_stat "$1")
+	printf '%s\n' "$((value + 1))" > "$RUNDIR/stat-$1.tmp" &&
+		mv -f "$RUNDIR/stat-$1.tmp" "$RUNDIR/stat-$1"
+) 5>"$RUNDIR/stat-$1.lock"
+
 record_update_time() (
 	umask 077
 	mkdir -p "$UPDATE_HISTORY" || exit 1
