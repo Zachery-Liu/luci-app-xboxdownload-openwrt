@@ -112,11 +112,13 @@
 	margin-block-end: 1rem;
 }
 
-.xb-app .xb-stats {
-	padding: 1rem;
+.xb-app .xb-service-overview {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	row-gap: 1rem;
 }
 
-.xb-app .xb-stats-header {
+.xb-app #cbi-xboxdownload-stats h3.xb-stats-header {
 	display: flex;
 	flex-wrap: wrap;
 	justify-content: space-between;
@@ -124,15 +126,17 @@
 	gap: .5rem 1rem;
 }
 
-.xb-app .xb-stats-header h3 {
-	margin: 0;
+.xb-app .xb-stats-header a {
+	font-size: .875rem;
+	font-weight: normal;
 }
 
 .xb-app .xb-stats-grid {
 	display: grid;
 	grid-template-columns: repeat(3, minmax(0, 1fr));
 	gap: .75rem;
-	margin: .875rem 0 0;
+	margin: 0;
+	padding: 0 1rem;
 }
 
 .xb-app .xb-stat {
@@ -155,13 +159,6 @@
 
 .xb-app .xb-stat dd:has(small:empty) {
 	display: none;
-}
-
-.xb-app .xb-service-log {
-	max-height: 24rem;
-	overflow: auto;
-	white-space: pre-wrap;
-	overflow-wrap: anywhere;
 }
 
 @media (max-width: 640px) {
@@ -215,11 +212,11 @@
 	display: none !important;
 }
 
-.xb-app :is(#cbi-xboxdownload-overview, #cbi-xboxdownload-downloads, .xb-about-output) .cbi-section-node {
+.xb-app :is(#cbi-xboxdownload-stats, #cbi-xboxdownload-overview, #cbi-xboxdownload-downloads, .xb-about-output) .cbi-section-node {
 	padding-block-start: .75rem;
 }
 
-.xb-app #cbi-xboxdownload-overview .cbi-section-node {
+.xb-app :is(#cbi-xboxdownload-stats, #cbi-xboxdownload-overview) .cbi-section-node {
 	padding-block-end: .75rem;
 }
 
@@ -440,6 +437,27 @@
 
 .xb-app .xb-log td:not(:last-child) {
 	white-space: nowrap;
+}
+
+.xb-app .xb-log-settings {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 1rem;
+	padding: 1rem;
+}
+
+.xb-app .xb-log-settings .cbi-section-node {
+	padding: .75rem;
+}
+
+.xb-app a.xb-system-log-link {
+	text-decoration: underline;
+}
+
+@media (max-width: 800px) {
+	.xb-app .xb-log-settings {
+		grid-template-columns: minmax(0, 1fr);
+	}
 }
 
 .xb-app :is(.xb-speed-controls, .xb-best) {

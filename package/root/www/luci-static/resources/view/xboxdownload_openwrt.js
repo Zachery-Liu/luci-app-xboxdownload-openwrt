@@ -28,6 +28,7 @@ const clearLogs = rpc.declare({ object: 'xboxdownload_openwrt', method: 'clear_l
 const extraKeys = ['upstream', 'probe_domain', 'global_ip', 'app_ip', 'ps_ip', 'ns_ip', 'ea_ip', 'battle_ip',
 	'mode', 'filter_aaaa', 'log_mode', 'log_path', 'ipv6_devices', 'device_routes', 'paused_devices'];
 const pendingKey = 'xboxdownload-openwrt.pending-settings';
+const serviceLogLimitKey = 'xboxdownload-openwrt.service-log-limit';
 const viewPath = 'admin/services/xboxdownload_openwrt';
 const settingDefaults = { mode: 'redirect', filter_aaaa: '0', log_mode: 'http', log_path: '0' };
 const dnsPauseNotices = {
@@ -184,9 +185,14 @@ return view.extend({
 		};
 		const downloads = settingsSection('downloads', 'Xbox 下载线路', initial);
 		const logSettings = settingsSection('logging', null, initial);
+		const serviceLogLimits = [8, 16, 32];
+		let serviceLogLimit = 32;
+		try {
+			const stored = Number(localStorage.getItem(serviceLogLimitKey));
+			if (serviceLogLimits.includes(stored)) serviceLogLimit = stored;
+		} catch (error) { /* Use the default when storage is unavailable. */ }
 		const logTable = new ui.Table(['时间', '客户端 IP', '请求', '域名 / 跳转'], { sortable: false });
 		const log = E('div', { class: 'xb-log' }, [logTable.render()]);
-		const serviceLog = E('pre', { class: 'xb-service-log', tabindex: '0', 'aria-label': '插件日志记录' });
 		const clear = E('button', { class: 'cbi-button cbi-button-remove', type: 'button',
 			title: '仅重置此页显示，旧记录仍保留在系统日志中。' }, ['重置日志显示']);
 		const options = {};
@@ -216,18 +222,36 @@ return view.extend({
 			log,
 			E('div', { class: 'cbi-page-actions' }, [E('small', { class: 'xb-muted' }, ['最多 32 条']), ' ', clear])
 		]);
-		logSettings.taboption('service-events', form.DummyValue, '_service_events').render = () => E([
-			serviceLog,
-			E('p', { class: 'xb-muted' }, ['显示最近 32 条插件运行事件。更多记录可在 OpenWrt「状态 → 系统日志」查看。'])
-		]);
-		const logMode = logSettings.taboption('log-settings', form.ListValue, 'log_mode', '记录范围');
+		const serviceEvents = logSettings.taboption('service-events', form.TextValue, '_service_events', null,
+			'显示最近的插件运行事件。');
+		serviceEvents.readonly = true;
+		serviceEvents.rows = 7;
+		serviceEvents.wrap = true;
+		serviceEvents.monospace = true;
+		const forwardSettings = settingsSection('forward-log-settings', '转发日志设置', initial);
+		const logMode = option(forwardSettings, form.ListValue, 'log_mode', '记录范围');
 		logMode.default = 'http';
 		logMode.value('http', '仅 HTTP 302');
 		logMode.value('all', 'HTTP 302 和 DNS 查询');
 		logMode.value('off', '关闭');
-		options.log_mode = logMode;
-		options.log_path = logSettings.taboption('log-settings', form.Flag, 'log_path', '显示跳转路径', '省略查询参数。');
-		const [downloadForm, logForm] = await Promise.all([downloads, logSettings].map(renderSettings));
+		option(forwardSettings, form.Flag, 'log_path', '显示跳转路径', '省略查询参数。');
+		const pluginSettings = settingsSection('plugin-log-settings', '插件日志设置', { display_lines: String(serviceLogLimit) });
+		const logLimit = pluginSettings.option(form.ListValue, 'display_lines', '显示条数', '仅应用于当前浏览器，选择后立即生效。');
+		for (const limit of serviceLogLimits) logLimit.value(String(limit), limit + ' 条');
+		const [downloadForm, forwardLogForm, pluginLogForm] = await Promise.all(
+			[downloads, forwardSettings, pluginSettings].map(renderSettings));
+		logSettings.taboption('log-settings', form.DummyValue, '_log_settings').render = () =>
+			E('div', { class: 'xb-log-settings' }, [forwardLogForm, pluginLogForm]);
+		const logForm = await renderSettings(logSettings);
+		const serviceLogField = logForm.querySelector('[data-name="_service_events"]');
+		const serviceLog = serviceLogField.querySelector('textarea');
+		serviceLog.setAttribute('aria-label', '插件日志记录');
+		const displayedLogLimit = E('span');
+		serviceLogField.querySelector('.cbi-value-description').replaceChildren(
+			displayedLogLimit,
+			'更多记录可在 OpenWrt「',
+			E('a', { class: 'xb-system-log-link', href: L.url('admin', 'status', 'logs', 'syslog') }, ['状态 → 系统日志']),
+			'」查看。');
 		const widgets = Object.fromEntries(Object.entries(options).map(([key, value]) => [
 			key, value.getUIElement(value.section.section)
 		]));
@@ -247,15 +271,14 @@ return view.extend({
 		};
 		const statValues = {};
 		const httpStatNote = E('small', { class: 'xb-muted' });
-		const stats = E('section', { class: 'cbi-section xb-stats', 'aria-labelledby': 'xb-stats-heading' }, [
-			E('div', { class: 'xb-stats-header' }, [E('h3', { id: 'xb-stats-heading' }, ['运行统计']), viewServiceLog]),
+		const stats = settingsSection('stats', '运行统计', {});
+		stats.option(form.DummyValue, '_runtime_stats').render = () =>
 			E('dl', { class: 'xb-stats-grid' }, Object.entries(statLabels).map(([key, label]) => {
 				statValues[key] = E('dd', {}, ['—']);
 				return E('div', { class: 'xb-stat' }, [
 					E('dt', {}, [label]), statValues[key], ...(key === 'http_redirects' ? [E('dd', {}, [httpStatNote])] : [])
 				]);
-			}))
-		]);
+			}));
 		const primary = E('button', { class: 'cbi-button cbi-button-apply', type: 'button' });
 		const stop = E('button', { class: 'cbi-button cbi-button-negative', type: 'button' }, ['停止服务']);
 		const goDevices = E('button', { class: 'cbi-button cbi-button-add', type: 'button' }, ['添加设备']);
@@ -279,13 +302,33 @@ return view.extend({
 			E('div', { class: 'xb-row' }, [overviewCount, overviewPending, manageDevices]),
 			overviewEmpty, overviewDevices
 		]);
-		const overviewForm = await renderSettings(overview);
+		const [statsForm, overviewForm] = await Promise.all([stats, overview].map(renderSettings));
+		const statsSection = statsForm.querySelector('.cbi-section');
+		statsSection.setAttribute('role', 'region');
+		statsSection.setAttribute('aria-label', '运行统计');
+		const statsHeading = statsSection.querySelector('h3');
+		statsHeading.classList.add('xb-stats-header');
+		statsHeading.append(viewServiceLog);
 		overviewForm.classList.add('xb-overview');
 		let state = initial;
 		let formBase = initial;
 		let pending = session.getLocalData(pendingKey);
 		let updating = false;
 		let shown;
+
+		function updateServiceLog(data) {
+			const events = data.service_log?.split('\n').slice(-serviceLogLimit).join('\n') || '暂无运行事件。';
+			if (serviceLog.value !== events) serviceLog.value = events;
+			displayedLogLimit.textContent = '显示最近 ' + serviceLogLimit + ' 条插件运行事件。';
+		}
+
+		logLimit.getUIElement(pluginSettings.section).node.addEventListener('widget-change', () => {
+			const limit = Number(logLimit.formvalue(pluginSettings.section));
+			if (!serviceLogLimits.includes(limit)) return;
+			serviceLogLimit = limit;
+			try { localStorage.setItem(serviceLogLimitKey, String(limit)); } catch (error) { /* Apply to this page. */ }
+			updateServiceLog(state);
+		});
 
 		function updateControls() {
 			const settings = fields();
@@ -347,8 +390,7 @@ return view.extend({
 			}
 			httpStatNote.textContent = data.mode === 'dns' && counters.http_redirects
 				? '本次开机累计 ' + number(counters.http_redirects) + ' 次' : '';
-			const events = data.service_log || '暂无运行事件。';
-			if (serviceLog.textContent !== events) serviceLog.textContent = events;
+			updateServiceLog(data);
 			if (shown !== data.log) {
 				shown = data.log;
 				const rows = devicePicker.logRows(data.log)
@@ -555,7 +597,8 @@ return view.extend({
 			remap: devices.remapBackup,
 			restore: settings => { restoreFields(settings); updateControls(); }
 		});
-		const service = E('div', {}, [addressNotice, stats, overviewForm, downloadForm, backup]);
+		const serviceOverview = E('div', { class: 'xb-service-overview' }, [statsForm, overviewForm]);
+		const service = E('div', {}, [addressNotice, serviceOverview, downloadForm, backup]);
 		const about = await aboutPage.render(L.resource('xboxdownload_openwrt/logo.svg'), () => {
 			if (updating) return '请等待配置操作完成后再安装更新。';
 			if (Object.keys(settingsPatch(fields(), formBase)).length || speed.settingsChanged())

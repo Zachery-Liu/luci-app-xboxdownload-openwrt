@@ -212,7 +212,8 @@ def field(page):
 
 def check_mobile_service(browser, theme):
     ipv6 = ['fd12:3456:789a:bcde:0123:4567:89ab:cdef', '2001:db8:1234:5678:9abc:def0:1111:2222', 'fe80::1']
-    state = dict(initial, lan_ipv6_dns='\n'.join(ipv6), service_log='Supervisor restarted after an unexpected exit',
+    events = [f'Service event {number}' for number in range(1, 13)]
+    state = dict(initial, lan_ipv6_dns='\n'.join(ipv6), service_log='\n'.join(events),
                  stats=dict(dns_queries=42, http_redirects=7, uptime=62, dns_fallbacks=2, abnormal_restarts=1))
     device = hints['02:00:00:00:00:56']
     device_name = device['name']
@@ -231,11 +232,20 @@ def check_mobile_service(browser, theme):
             '42', '7', '1 分 2 秒', '1/1', '2', '1'
         ])
         stats.get_by_role('link', name='查看插件日志').click()
-        expect(page.get_by_label('插件日志记录')).to_have_text(state['service_log'])
-        page.get_by_text('转发日志', exact=True).click()
+        plugin_log = page.get_by_role('textbox', name='插件日志记录')
+        expect(plugin_log).to_have_value(state['service_log'])
+        expect(plugin_log).to_have_attribute('readonly', '')
+        expect(page.get_by_role('link', name='状态 → 系统日志')).to_have_attribute(
+            'href', '/cgi-bin/luci/admin/status/logs/syslog')
+        page.get_by_role('link', name='转发日志', exact=True).click()
         expect(page.get_by_role('table').filter(has_text='HTTP 302')).to_be_visible()
-        page.get_by_text('插件日志', exact=True).click()
-        expect(page.get_by_label('插件日志记录')).to_be_visible()
+        page.get_by_role('link', name='日志设置', exact=True).click()
+        expect(page.get_by_role('heading', name='转发日志设置')).to_be_visible()
+        expect(page.get_by_role('heading', name='插件日志设置')).to_be_visible()
+        page.get_by_label('显示条数').select_option('8')
+        page.get_by_role('link', name='插件日志', exact=True).click()
+        expect(plugin_log).to_be_visible()
+        expect(plugin_log).to_have_value('\n'.join(events[-8:]))
         page.go_back()
         expect(stats).to_be_visible()
         expect(overview.get_by_role('button', name='管理设备')).to_be_visible()
@@ -246,6 +256,12 @@ def check_mobile_service(browser, theme):
         for width in (320, 412):
             page.set_viewport_size({'width': width, 'height': 900})
             assert stats.evaluate('section => section.scrollWidth <= section.clientWidth'), width
+            first = stats.locator('h3').bounding_box()
+            second = overview.locator('h3').bounding_box()
+            assert first and second and abs(first['x'] - second['x']) <= 1, (width, first, second)
+            assert abs(first['width'] - second['width']) <= 1, (width, first, second)
+            bounds = stats.bounding_box()
+            assert bounds and second['y'] - bounds['y'] - bounds['height'] >= 12, width
             for section in (overview, downloads):
                 assert section.evaluate('section => section.scrollWidth <= section.clientWidth'), (width, section)
                 assert section.locator('.cbi-value').evaluate_all('''rows => rows.every(row => {
@@ -906,7 +922,7 @@ with sync_playwright() as playwright:
     apply(first)
     expect(first.get_by_text('已保存并应用。')).to_be_visible()
     second.locator('#tabmenu').get_by_role('link', name='日志', exact=True).click()
-    second.locator('.xb-app').get_by_role('link', name='日志设置').click()
+    second.locator('.xb-app').get_by_role('link', name='日志设置', exact=True).click()
     second.get_by_label('记录范围').select_option('all')
     apply(second)
     expect(second.get_by_text('已保存并应用。')).to_be_visible()
