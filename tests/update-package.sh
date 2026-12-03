@@ -9,7 +9,13 @@ fi
 
 lab=$(mktemp -d)
 root="$lab/root"
-trap 'umount "$root/proc" 2>/dev/null || true; rm -rf "$lab"' EXIT
+cleanup() {
+	if mountpoint -q "$root/proc"; then
+		umount -l "$root/proc" || return 1
+	fi
+	rm -rf "$lab"
+}
+trap cleanup EXIT
 source="$lab/source"
 name=luci-app-xboxdownload-openwrt
 version=999.0.0-r0
