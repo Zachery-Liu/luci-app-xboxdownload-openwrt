@@ -2,6 +2,39 @@
 
 [ -z "$IPKG_INSTROOT" ] && [ "$IPKG_NO_SCRIPT" != 1 ] || exit 0
 . /usr/share/xboxdownload_openwrt/common.sh
+
+rpc_status_object() {
+	ubus -t 1 -v list xboxdownload_openwrt 2>/dev/null |
+		awk 'NR == 1 { object = $NF } /^[[:space:]]*"status":/ { print object; exit }'
+}
+
+wait_for_rpc_status() {
+	local previous=$1 object attempt
+	for attempt in 0 1 2 3 4 5; do
+		object=$(rpc_status_object)
+		# Reload is asynchronous. The old registration does not confirm that it finished.
+		if [ -n "$object" ] && [ "$object" != "$previous" ]; then
+			return 0
+		fi
+		[ "$attempt" -lt 5 ] || break
+		sleep 1
+	done
+	return 1
+}
+
+refresh_rpcd() {
+	local previous
+	# An offline rootfs has no running procd or rpcd to refresh.
+	[ "$(ubus -t 1 list service 2>/dev/null)" = service ] || return 0
+	previous=$(rpc_status_object)
+	if /etc/init.d/rpcd reload && wait_for_rpc_status "$previous"; then
+		return 0
+	fi
+	echo 'Xbox Download RPC registration did not refresh. Restarting rpcd.' >&2
+	previous=$(rpc_status_object)
+	/etc/init.d/rpcd restart && wait_for_rpc_status "$previous"
+}
+
 exec 6>"$CONFIG_LOCK" || exit 1
 flock -x 6 || exit 1
 backup="$RUNDIR/legacy.uci"
@@ -25,9 +58,14 @@ if [ -x /etc/init.d/xboxdownload_openwrt ]; then
 		fi
 	fi
 fi
+rm -f /tmp/luci-indexcache.*
+if ! refresh_rpcd; then
+	message='Xbox Download RPC status was not registered after rpcd reload and restart'
+	printf '%s\n' "$message" >&2
+	logger -t xboxdownload_openwrt "$message"
+	status=1
+fi
 if [ "$status" = 0 ]; then
 	record_update_time installed-at || logger -t xboxdownload_openwrt 'Could not record installation time'
 fi
-rm -f /tmp/luci-indexcache.*
-/etc/init.d/rpcd reload >/dev/null 2>&1 || true
 exit "$status"

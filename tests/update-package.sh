@@ -4,24 +4,41 @@ set -eu
 : "${OPENWRT_ROOTFS:?Set OPENWRT_ROOTFS to the OpenWrt rootfs archive}"
 : "${APK_TOOL:?Set APK_TOOL to the host OpenWrt apk executable}"
 if [ "${2:-}" != isolated ]; then
-	exec unshare -n sh "$0" "$1" isolated
+	exec unshare -n -m -p -f --kill-child sh "$0" "$1" isolated
 fi
 
 lab=$(mktemp -d)
-trap 'rm -rf "$lab"' EXIT
 root="$lab/root"
+trap 'umount "$root/proc" 2>/dev/null || true; rm -rf "$lab"' EXIT
 source="$lab/source"
 name=luci-app-xboxdownload-openwrt
 version=999.0.0-r0
 filename="$name-$version.apk"
 mkdir -p "$root" "$lab/curl" "$source/docs/assets"
 tar -xzf "$OPENWRT_ROOTFS" -C "$root"
-mkdir -p "$root/tmp/run" "$root/tmp/lock"
+mount -t proc proc "$root/proc"
+mkdir -p "$root/tmp/run/ubus" "$root/tmp/lock"
 [ -c "$root/dev/null" ] || mknod "$root/dev/null" c 1 3
+[ -c "$root/dev/urandom" ] || mknod "$root/dev/urandom" c 1 9
+chroot "$root" /sbin/ubusd &
+for attempt in $(seq 1 25); do
+	[ ! -S "$root/tmp/run/ubus/ubus.sock" ] || break
+	sleep 0.2
+done
+router_ubus() {
+	chroot "$root" ubus -t 5 "$@"
+}
+chroot "$root" /sbin/procd &
+router_ubus wait_for service
+chroot "$root" /sbin/logd -S 64 &
+router_ubus wait_for log
+chroot "$root" /etc/init.d/rpcd start
+router_ubus wait_for session
 cp "$1" "$root/tmp/installed.apk"
 "$APK_TOOL" mkpkg --info name:curl --info version:999-r0 --info arch:noarch \
 	--files "$lab/curl" --output "$root/tmp/curl-fixture.apk"
 chroot "$root" apk add --no-network --allow-untrusted /tmp/curl-fixture.apk /tmp/installed.apk
+router_ubus call xboxdownload_openwrt status '{}' >/dev/null
 chroot "$root" uci set xboxdownload_openwrt.main.log_mode=all
 chroot "$root" uci commit xboxdownload_openwrt
 
@@ -64,7 +81,7 @@ EOF
 chmod +x "$root/usr/bin/curl"
 
 rpc() {
-	chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call "$1"
+	router_ubus call xboxdownload_openwrt "$@"
 }
 
 release() {
@@ -77,8 +94,8 @@ release() {
 verify_phase() {
 	expected=$1
 	for attempt in $(seq 1 30); do
-		response=$(rpc update_status)
-		if printf '%s\n' "$response" | grep -Eq "\"phase\": *\"$expected\""; then return; fi
+		if response=$(rpc update_status 2>/dev/null) &&
+			printf '%s\n' "$response" | grep -Eq "\"phase\": *\"$expected\""; then return; fi
 		[ "$attempt" != 30 ] || break
 		sleep 1
 	done
@@ -87,7 +104,7 @@ verify_phase() {
 }
 
 start() {
-	printf '{"version":"%s"}\n' "$version" | rpc update_start | grep -Eq '"error": *""'
+	rpc update_start "$(printf '{"version":"%s"}' "$version")" | grep -Eq '"error": *""'
 }
 
 release "$unsigned" "$(printf '%064d' 0)"
@@ -111,10 +128,18 @@ verify_phase failed
 printf '%s\n' "$response" | grep -Eq '"error": *"signature"'
 printf '%s\n' "$response" | grep -Eq '"log": *".*signature'
 release "$lab/$filename" "$(sha256sum "$lab/$filename" | cut -d ' ' -f1)"
+# A reload that returns success without re-registering the plugin must trigger a restart.
+sed -i '/^reload_service() {/a\	[ ! -e /tmp/ignore-rpcd-reload ] || return 0' "$root/etc/init.d/rpcd"
+touch "$root/tmp/ignore-rpcd-reload"
+previous_rpc=$(router_ubus -v list xboxdownload_openwrt | head -n 1)
 start
 verify_phase 'done'
+rm "$root/tmp/ignore-rpcd-reload"
+[ "$(router_ubus -v list xboxdownload_openwrt | head -n 1)" != "$previous_rpc" ]
+rpc status | grep -Eq '"stats":'
 printf '%s\n' "$response" | grep -Eq '"current": *"999\.0\.0-r0"'
 printf '%s\n' "$response" | grep -Fq 'Upgrading luci-app-xboxdownload-openwrt'
+printf '%s\n' "$response" | grep -Fq 'RPC registration did not refresh. Restarting rpcd.'
 [ "$(chroot "$root" uci get xboxdownload_openwrt.main.log_mode)" = all ]
 rpc update_check | grep -Eq '"available": *false'
 echo 'PASS: online update rejects bad hashes and unsigned APKs, installs a signed newer version and retains UCI settings'
