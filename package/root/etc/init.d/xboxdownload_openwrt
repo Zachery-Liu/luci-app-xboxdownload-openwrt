@@ -7,10 +7,7 @@ USE_PROCD=1
 . /usr/share/xboxdownload_openwrt/common.sh
 
 prepare_https_origins() {
-	# Assign a stable IPv4 alias to each known host so 443 can reach that host's real address.
-	local candidates="$RUNDIR/https-hosts"
-	awk -v first="$HTTP_ADDRESS" '{ print $1, (NR == 1 ? first : "198.19.83." NR) }' "$DATA/domains" > "$candidates" &&
-		resolve_https_origins "$candidates" "$lan_ip" "$upstream" > "$HTTPS_ORIGINS"
+	resolve_https_origins /dev/null "$lan_ip" "$upstream" > "$HTTPS_ORIGINS"
 }
 
 write_dns() {
@@ -20,20 +17,24 @@ write_dns() {
 	fi
 	[ "$port" = "$DNS_PORT" ] || pid_file="dnsmasq.$port.pid"
 	printf '%s\n' "port=$port" "listen-address=$lan_ip,127.0.0.1" \
-		"pid-file=$RUNDIR/$pid_file" 'no-resolv' 'cache-size=64' 'dns-forward-max=32'
+		"pid-file=$RUNDIR/$pid_file" 'cache-size=64' 'dns-forward-max=32'
 	if [ "$dns6" = 1 ]; then
 		printf '%s\n' "interface=$lan_dev" 'bind-dynamic'
 	else
 		printf '%s\n' 'bind-interfaces'
 	fi
 	if [ -n "$upstream" ]; then
-		printf 'servers-file=%s\n' "$upstream_file"
+		printf 'no-poll\nresolv-file=%s\n' "$upstream_file"
 	else
-		printf 'server=%s#53\n' "$lan_ip"
+		printf 'no-resolv\nserver=%s#53\n' "$lan_ip"
 	fi
 	printf 'host-record=%s,%s\n' "$HEALTH_HOST" "$lan_ip"
 	[ "$filter_aaaa" != 1 ] || printf '%s\n' 'filter-AAAA'
 
+	if [ "${mode:-redirect}" = redirect ]; then
+		: > "$RUNDIR/redirect-domains.$port" || return 1
+		printf '%s\n' "addn-hosts=$RUNDIR/redirect-hosts.$port" "servers-file=$RUNDIR/redirect-servers.$port"
+	fi
 	while read -r host target; do
 		value=
 		case "$host:$target" in
@@ -41,13 +42,15 @@ write_dns() {
 			*:blzddist1-a.akamaihd.net) [ -n "$battle_ip" ] || continue ;;
 		esac
 		if [ -z "$value" ] && [ "${mode:-redirect}" = redirect ]; then
-			value=$(awk -v host="$host" '$1 == host { print $2; exit }' "$HTTPS_ORIGINS" 2>/dev/null)
-			[ -z "$value" ] || printf 'local=/%s/\n' "$host"
+			printf '%s\n' "$host" >> "$RUNDIR/redirect-domains.$port" || return 1
 		elif [ "$dns6" = 1 ] && [ -n "$value" ] && ipv4 "$value"; then
 			printf 'local=/%s/\n' "$host"
 		fi
 		[ -z "$value" ] || printf 'host-record=%s,%s\n' "$host" "$value"
 	done < "$DATA/domains"
+	if [ "${mode:-redirect}" = redirect ]; then
+		write_redirect_dns "$port" "$HTTPS_ORIGINS" || return 1
+	fi
 
 	if [ "${mode:-redirect}" = redirect ] || [ -n "$global_ip" ]; then
 		for host in assets-srvs.xboxlive.com assets-srvs-net.trafficmanager.net \
@@ -172,7 +175,7 @@ write_ipv6_block_firewall() {
 
 write_firewall() {
 	local policy=${1:-active} http_rule='' tcp_ports dns_ports=$DNS_PORT dns_macs blocked_macs='' row address mac guard='' accept_dns='' accept_tcp=''
-	local http_request_zone='' http_reply_zone='' https_rule='' https_map='' http_addresses
+	local http_request_zone='' http_reply_zone='' https_rule='' https_map=''
 	if [ -s "$DNS_PROFILES" ]; then
 		dns_ports="$dns_ports$(awk '{ printf ", %s", $1 }' "$DNS_PROFILES")"
 	fi
@@ -186,12 +189,12 @@ write_firewall() {
 }iifname \"$lan_dev\" ip saddr $address ether saddr != $mac return"
 	done
 	if [ "${mode:-redirect}" = redirect ]; then
-		http_addresses=$(awk '{ printf "%s%s", separator, $2; separator=", " }' "$HTTPS_ORIGINS" 2>/dev/null)
-		if [ -n "$http_addresses" ] && [ "$policy" != bypass ]; then
-			http_rule="iifname \"$lan_dev\" ip saddr { $client } ip daddr { $http_addresses } tcp dport 80 dnat to $lan_ip:$HTTP_PORT"
-			http_request_zone="iifname \"$lan_dev\" ip saddr { $client } ip daddr { $http_addresses } tcp dport 80 ct zone set $HTTP_ZONE"
+		if [ "$policy" != bypass ]; then
+			http_rule="iifname \"$lan_dev\" ip saddr { $client } ip daddr @https_aliases tcp dport 80 dnat to $lan_ip:$HTTP_PORT"
+			http_request_zone="iifname \"$lan_dev\" ip saddr { $client } ip daddr @https_aliases tcp dport 80 ct zone set $HTTP_ZONE"
 			https_rule="iifname \"$lan_dev\" ip saddr { $client } meta l4proto { tcp, udp } th dport 443 dnat to ip daddr map @https_origins"
-			https_map='map https_origins { type ipv4_addr : ipv4_addr; }'
+			https_map='set https_aliases { type ipv4_addr; }
+			map https_origins { type ipv4_addr : ipv4_addr; }'
 		fi
 		http_reply_zone="oifname \"$lan_dev\" ip saddr $lan_ip ip daddr { $client } tcp sport $HTTP_PORT ct zone set $HTTP_ZONE"
 		tcp_ports="$dns_ports, $HTTP_PORT"
@@ -291,8 +294,8 @@ start_service() {
 	else
 		: > "$HTTPS_ORIGINS"
 	fi
-	write_dns > "$RUNDIR/dnsmasq.conf"
-	{ /usr/sbin/dnsmasq --test -C "$RUNDIR/dnsmasq.conf" >/dev/null 2>&1 && prepare_dns_profiles; } ||
+	{ write_dns > "$RUNDIR/dnsmasq.conf" &&
+		/usr/sbin/dnsmasq --test -C "$RUNDIR/dnsmasq.conf" >/dev/null 2>&1 && prepare_dns_profiles; } ||
 		{ report_error 'dnsmasq configuration failed'; return 1; }
 	use_default_upstream=$(awk -v clients="$client" '
 		$5 == "inherit" { inherited = 1 }

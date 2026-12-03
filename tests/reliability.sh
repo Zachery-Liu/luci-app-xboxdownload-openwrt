@@ -183,6 +183,37 @@ assert_rules_removed
 wait "$supervisor" || true
 echo 'PASS: incorrect startup redirect and runtime query loss both restore system DNS'
 
+# An empty startup snapshot must still create rules that can accept recovered aliases.
+sed -i 's/+ 120/+ 4/g' "$data/supervise"
+cp package/root/usr/share/xboxdownload_openwrt/http/cgi-bin/redirect "$data/http/cgi-bin/redirect"
+chroot "$root" sh -ec '
+	. /lib/functions.sh
+	. /etc/init.d/xboxdownload_openwrt
+	load_settings
+	mode=redirect
+	lan_ip=192.0.2.1
+	lan_dev=lo
+	client=192.0.2.2
+	upstream=192.0.2.9
+	: > "$HTTPS_ORIGINS"
+	write_dns > "$RUNDIR/dnsmasq.conf"
+	write_firewall > "$RUNDIR/rules.nft"
+	write_firewall bypass > "$RUNDIR/bypass.nft"
+'
+launch_supervisor empty-origins
+wait_value "$run/ready" empty-origins
+for attempt in $(seq 1 50); do
+	answer=$(query assets1.xboxlive.com)
+	[ "$answer" != 192.0.0.8 ] || break
+	sleep 0.2
+done
+[ "$answer" = 192.0.0.8 ]
+chroot "$root" nft list set ip xboxdownload_openwrt https_aliases | grep -Fq '192.0.0.8'
+chroot "$root" nft list map ip xboxdownload_openwrt https_origins | grep -Fq '192.0.0.8 : 93.184.216.70'
+kill "$supervisor"
+wait "$supervisor"
+echo 'PASS: DNS and both firewall collections recover from an empty startup snapshot'
+
 chroot "$root" sh -ec '
 	. /lib/functions.sh
 	. /etc/init.d/xboxdownload_openwrt

@@ -13,6 +13,16 @@ rpc_status_object() {
 	printf '%s\n' "$listing" | awk 'NR == 1 { object = $NF } /^[[:space:]]*"status":/ { print object; exit }'
 }
 
+read_rpc_status_object() {
+	local attempt
+	for attempt in 1 2 3; do
+		rpc_status_object && return 0
+		[ "$attempt" -lt 3 ] || break
+		sleep 1
+	done
+	return 1
+}
+
 wait_for_rpc_status() {
 	local previous=$1 object attempt
 	for attempt in 0 1 2 3 4 5; do
@@ -38,12 +48,12 @@ refresh_rpcd() {
 		fi
 		sleep 1
 	done
-	previous=$(rpc_status_object) || return 1
+	previous=$(read_rpc_status_object) || return 1
 	if /etc/init.d/rpcd reload && wait_for_rpc_status "$previous"; then
 		return 0
 	fi
 	echo 'Xbox Download RPC registration did not refresh. Restarting rpcd.' >&2
-	previous=$(rpc_status_object) || return 1
+	previous=$(read_rpc_status_object) || return 1
 	/etc/init.d/rpcd restart && wait_for_rpc_status "$previous"
 }
 

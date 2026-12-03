@@ -112,6 +112,8 @@ def configure_reply(state, call, requests):
             data = {'error': ''}
     elif method == 'configure_status':
         assert args['job'] == 'test0001'
+        if state.pop('_configure_status_timeout', False):
+            return {'jsonrpc': '2.0', 'id': call['id'], 'result': [7]}
         data = {'pending': True} if state.pop('_pending_apply', False) else {'error': ''}
     elif method == 'validate_backup':
         settings = json.loads(args['settings'])
@@ -677,10 +679,12 @@ with sync_playwright() as playwright:
         assert content.evaluate("node => parseFloat(getComputedStyle(node).paddingBlockStart)") >= 8
     overview = app.locator('#cbi-xboxdownload-overview .cbi-section-node')
     assert overview.evaluate("node => parseFloat(getComputedStyle(node).paddingBlockEnd)") >= 8
+    state['_configure_status_timeout'] = True
     apply(smoke)
     expect(smoke.get_by_text('已保存并应用。')).to_be_visible()
+    assert '_configure_status_timeout' not in state and len(requests) == 1
     assert state['main_ip'] == '93.184.216.21' and '192.168.1.155' in state['client']
-    print('PASS: add device, select a CDN, persist a draft across navigation and apply')
+    print('PASS: draft persists across navigation and applies after a transient job status timeout without resubmitting')
     state['log'] += '\n17:14:19\tDNS A\t192.168.1.155\tassets1.xboxlive.com'
     state['log'] += '\n17:14:18\tDNS SRV\tfe80::56\tassets-srvs.xboxlive.com'
     smoke.goto(base_url + '/logs')

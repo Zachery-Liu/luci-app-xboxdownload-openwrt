@@ -18,7 +18,7 @@ mkdir -p "$root/tmp/lock" "$root/tmp/run/xboxdownload_openwrt" "$root/dev"
 [ -c "$root/dev/urandom" ] || mknod "$root/dev/urandom" c 1 9
 cp -R package/root/. "$root/"
 chmod +x "$root/usr/share/xboxdownload_openwrt/supervise" "$root/usr/share/xboxdownload_openwrt/http/cgi-bin/redirect" "$root/usr/libexec/rpcd/xboxdownload_openwrt"
-sed -i 's/sleep 30 /sleep 1 /' "$root/usr/share/xboxdownload_openwrt/supervise"
+sed -i -e 's/sleep 30 /sleep 1 /' -e 's/+ 120/+ 2/g' "$root/usr/share/xboxdownload_openwrt/supervise"
 
 ip link set lo up
 ip link add br-xbtest type bridge mcast_snooping 0
@@ -346,7 +346,6 @@ validate_settings
 exclude_paused_devices
 prepare_https_origins
 grep -qx 'assets1.xboxlive.com 192.0.0.8 93.184.216.50' "$HTTPS_ORIGINS"
-grep -qx 'dlassets.xboxlive.com 198.19.83.11 93.184.216.51' "$HTTPS_ORIGINS"
 write_dns > "$RUNDIR/dnsmasq.conf"
 prepare_dns_profiles
 write_firewall > "$RUNDIR/rules.nft"
@@ -372,14 +371,16 @@ chroot "$root" /usr/sbin/dnsmasq -k -C /dev/null --no-resolv --listen-address=19
 	--pid-file=/tmp/custom-dns.pid &
 custom_dns=$!
 children="$children $custom_dns"
+: > "$root/tmp/recovered-cdn-hosts"
 chroot "$root" /usr/sbin/dnsmasq -k -C /dev/null --no-resolv --interface=br-xbtest --except-interface=lo --bind-interfaces \
 	--log-queries=extra --log-facility=local5 \
 	--local=/com/net/ --host-record=www.microsoft.com,93.184.216.40 \
 	--host-record=ordinary.test,93.184.216.40,2001:db8:4::40 \
 	--host-record=assets1.xboxlive.com,93.184.216.50,2001:db8:4::50 \
-	--host-record=dlassets.xboxlive.com,93.184.216.51 \
+	--addn-hosts=/tmp/recovered-cdn-hosts \
 	--host-record=assets1.xboxlive.cn,93.184.216.60,2001:db8:4::60 --pid-file=/tmp/system-dns.pid &
-children="$children $!"
+system_dns=$!
+children="$children $system_dns"
 sleep 0.5
 chroot "$root" sh /tmp/generate.sh
 chroot "$root" /usr/share/xboxdownload_openwrt/supervise dual-stack-test 192.0.2.1 redirect '' '[fe80::1%br-xbtest]:15353' '' 1 all &
@@ -425,7 +426,6 @@ expect '' "$other" @192.0.2.1 ordinary.test AAAA
 echo 'PASS: an IPv6 CDN and a separate upstream are isolated from the blocked and default devices'
 expect 192.0.0.8 "$blocked" @192.0.2.1 assets1.xboxlive.com A
 expect 192.0.0.8 "$other" @192.0.2.1 assets1.xboxlive.com A
-expect 198.19.83.11 "$xbox" @192.0.2.1 dlassets.xboxlive.com A
 nsenter -t "$xbox" -n ip link set peer address 02:00:00:00:00:67
 ip neigh replace 192.0.2.2 lladdr 02:00:00:00:00:67 nud permanent dev br-xbtest
 expect 93.184.216.50 "$xbox" -b '192.0.2.2#52982' @192.0.2.1 assets1.xboxlive.com A
@@ -508,6 +508,21 @@ done
 expect 192.0.0.8 "$xbox" @192.0.2.1 assets1.xboxlive.com A
 expect 192.0.0.8 "$xbox" @fd10::1 assets1.xboxlive.com A +tcp
 echo 'PASS: a runtime IPv6 TCP probe failure pauses interception until local DNS recovers'
+
+expect '' "$xbox" @192.0.2.1 dlassets.xboxlive.com A
+printf '%s\n' '93.184.216.51 dlassets.xboxlive.com' '2001:db8:4::51 dlassets.xboxlive.com' > "$root/tmp/recovered-cdn-hosts"
+kill -HUP "$system_dns"
+for attempt in $(seq 1 50); do
+	answer=$(nsenter -t "$xbox" -n dig +tries=1 +time=1 +short @fd10::1 dlassets.xboxlive.com A +tcp)
+	[ "$answer" != 198.19.83.11 ] || break
+	sleep 0.2
+done
+expect 198.19.83.11 "$xbox" @192.0.2.1 dlassets.xboxlive.com A
+expect 198.19.83.11 "$xbox" @fd10::1 dlassets.xboxlive.com A +tcp
+expect '' "$xbox" @fd10::1 dlassets.xboxlive.com AAAA
+expect 2606:4700::1111 "$second" @fd10::1 dlassets.xboxlive.com AAAA
+[ "$(cat "$run/dnsmasq.pid")" = "$resolver_pid" ]
+echo 'PASS: a CDN hostname missing at startup is added to DNS after recovery and custom device routes are preserved'
 
 ip address add 192.0.0.8/32 dev lo
 ip address add 93.184.216.50/32 dev lo

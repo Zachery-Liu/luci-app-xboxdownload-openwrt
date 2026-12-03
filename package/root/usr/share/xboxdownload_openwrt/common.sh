@@ -63,7 +63,7 @@ record_update_time() (
 write_upstream() {
 	local temp file=${2:-$UPSTREAM_FILE}
 	temp=$(mktemp "$RUNDIR/upstream.XXXXXX") || return 1
-	if printf 'server=%s\n' "$1" > "$temp" && chmod 0644 "$temp" && mv -f "$temp" "$file"; then
+	if printf 'nameserver %s\n' "$1" > "$temp" && chmod 0644 "$temp" && mv -f "$temp" "$file"; then
 		return 0
 	fi
 	rm -f "$temp"
@@ -79,9 +79,13 @@ client_ipv4() { address_check unicast4 "$1"; }
 public_ipv4() { address_check public4 "$1"; }
 
 resolve_https_origins() (
-	local source=$1 resolver=$2 fallback=${3:-} work host alias old file
+	local previous=$1 resolver=$2 fallback=${3:-} work host alias old file
 	work=$(mktemp -d "$RUNDIR/origins.XXXXXX") || exit 1
 	trap 'rm -rf "$work"' EXIT
+	awk -v first="$HTTP_ADDRESS" '
+		FILENAME == ARGV[1] { old[$1] = $3; next }
+		{ print $1, (FNR == 1 ? first : "198.19.83." FNR), old[$1] }
+	' "$previous" "$DATA/domains" > "$work/candidates" || exit 1
 	while read -r host alias old; do
 		(
 			origin=$(https_origin "$host" "$resolver")
@@ -91,9 +95,9 @@ resolve_https_origins() (
 			origin=${origin:-$old}
 			[ -z "$origin" ] || printf '%s %s %s\n' "$host" "$alias" "$origin" > "$work/$alias"
 		) &
-	done < "$source"
+	done < "$work/candidates"
 	wait
-	for file in "$work"/*; do
+	for file in "$work"/[0-9]*; do
 		[ ! -f "$file" ] || cat "$file" || exit 1
 	done
 )
@@ -109,9 +113,24 @@ https_origin() {
 write_https_elements() {
 	local host alias origin
 	while read -r host alias origin; do
+		printf 'add element ip xboxdownload_openwrt https_aliases { %s }\n' "$alias"
 		printf 'add element ip xboxdownload_openwrt https_origins { %s : %s }\n' "$alias" "$origin"
 	done < "$1"
 }
+
+write_redirect_dns() (
+	local port=$1 origins=$2 work
+	work=$(mktemp -d "$RUNDIR/redirect-dns.XXXXXX") || exit 1
+	trap 'rm -rf "$work"' EXIT
+	awk -v hosts="$work/hosts" -v servers="$work/servers" '
+		FILENAME == ARGV[1] { eligible[$1] = 1; next }
+		$1 in eligible { print $2, $1 > hosts; print "server=/" $1 "/" > servers }
+	' "$RUNDIR/redirect-domains.$port" "$origins" &&
+		touch "$work/hosts" "$work/servers" &&
+		chmod 0644 "$work/hosts" "$work/servers" &&
+		mv -f "$work/hosts" "$RUNDIR/redirect-hosts.$port" &&
+		mv -f "$work/servers" "$RUNDIR/redirect-servers.$port"
+)
 
 node_ip() {
 	case "$1" in ''|*[!0-9a-fA-F.:]*) return 1 ;; esac

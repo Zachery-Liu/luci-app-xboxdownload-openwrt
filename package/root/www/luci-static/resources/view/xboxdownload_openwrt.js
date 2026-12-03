@@ -449,16 +449,18 @@ return view.extend({
 			speed.refresh();
 			try {
 				const extra = Object.fromEntries(extraKeys.filter(key => key in patch).map(key => [key, patch[key]]));
-			let response = await configure(patch.client, patch.main_ip, patch.legacy_ip, enabled,
-				JSON.stringify(extra), 1);
-			const job = response?.job;
-			if (typeof job === 'string') {
-				const deadline = Date.now() + 120000;
-				do {
-					await new Promise(resolve => setTimeout(resolve, 500));
-					response = await configureStatus(job);
-				} while (response?.pending === true && Date.now() < deadline);
-			}
+				let response = await configure(patch.client, patch.main_ip, patch.legacy_ip, enabled,
+					JSON.stringify(extra), 1);
+				const job = response?.job;
+				if (typeof job === 'string') {
+					const deadline = Date.now() + 120000;
+					do {
+						await new Promise(resolve => setTimeout(resolve, 500));
+						// The router owns the pending job even if an RPC status request fails.
+						response = await configureStatus(job).catch(() => null);
+						if (response?.pending !== true && typeof response?.error === 'string') break;
+					} while (Date.now() < deadline);
+				}
 				if (typeof response?.error !== 'string') throw new Error('Invalid configuration reply');
 				if (response.error !== '') {
 					notify(errors[response.error] || '参数无效或服务暂时不可用。');

@@ -225,12 +225,12 @@ check_dns_profile() {
 				fi
 			fi
 		previous=$(cat "$RUNDIR/upstream.$port" 2>/dev/null)
-		if [ "$previous" != "server=$target" ]; then
+		if [ "$previous" != "nameserver $target" ]; then
 				with_service_lock reload_profile "$port" "$target" || return 1
 			if [ "$target" = "$lan_ip" ]; then
 				increment_stat dns-fallback || logger -t xboxdownload_openwrt 'Could not record DNS fallback'
 				logger -t xboxdownload_openwrt "Device DNS profile on port $port fell back to system DNS"
-			elif [ "$target" = "$preferred" ] && [ "$previous" = "server=$lan_ip" ]; then
+			elif [ "$target" = "$preferred" ] && [ "$previous" = "nameserver $lan_ip" ]; then
 				logger -t xboxdownload_openwrt "Device DNS profile on port $port restored its custom upstream"
 			fi
 				sleep 1
@@ -281,12 +281,13 @@ reload_upstream() {
 switch_upstream() {
 	local previous=$active_upstream host=$forwarding_host
 	reload_upstream "$1" || return 1
-	# dnsmasq reloads servers-file asynchronously after SIGHUP.
+	# dnsmasq reloads the upstream asynchronously after SIGHUP.
 	sleep 1
 	if forwarding_through_plugin "$host"; then
 		if [ "$1" = "$lan_ip" ] && [ "$previous" != "$lan_ip" ]; then
 			increment_stat dns-fallback || logger -t xboxdownload_openwrt 'Could not record DNS fallback'
 		fi
+		origin_refresh_at=0
 		return 0
 	fi
 	if ! reload_upstream "$previous"; then
@@ -332,18 +333,36 @@ apply_active_rules() {
 
 replace_https_origins() {
 	current_instance || return 1
+	# Only changes to the alias list require reloading the DNS listeners.
+	if [ "$(cut -d ' ' -f 1,2 "$1")" != "$(cut -d ' ' -f 1,2 "$HTTPS_ORIGINS")" ]; then
+		: > "$RUNDIR/redirect-dns-pending" || return 1
+	fi
 	if [ "$intercepting" = 1 ]; then
 		{
-			printf '%s\n' 'flush map ip xboxdownload_openwrt https_origins'
+			printf '%s\n' 'flush set ip xboxdownload_openwrt https_aliases' \
+				'flush map ip xboxdownload_openwrt https_origins'
 			write_https_elements "$1"
 		} | nft -f - || return 1
 	fi
 	mv -f "$1" "$HTTPS_ORIGINS"
 }
 
+sync_redirect_dns() {
+	local port pid_name pid
+	current_instance || return 1
+	for port in "$DNS_PORT" $(awk '{ print $1 }' "$DNS_PROFILES" 2>/dev/null); do
+		write_redirect_dns "$port" "$HTTPS_ORIGINS" || return 1
+		[ "$1" = reload ] || continue
+		pid_name=dnsmasq.pid
+		[ "$port" = "$DNS_PORT" ] || pid_name="dnsmasq.$port.pid"
+		pid=$(cat "$RUNDIR/$pid_name" 2>/dev/null) && kill -HUP "$pid" 2>/dev/null || return 1
+	done
+	rm -f "$RUNDIR/redirect-dns-pending"
+}
+
 refresh_https_origins() {
 	local now fresh
-	[ "$mode" = redirect ] && [ -s "$HTTPS_ORIGINS" ] || return 0
+	[ "$mode" = redirect ] || return 0
 	now=$(date +%s)
 	[ "$now" -ge "$origin_refresh_at" ] || return 0
 	origin_refresh_at=$((now + 120))
@@ -447,6 +466,9 @@ monitor_services() {
 		if [ "$intercepting" = 1 ]; then
 			with_service_lock publish_upstream_state "$active_upstream_state"
 			refresh_https_origins
+			if [ "$mode" = redirect ] && [ -e "$RUNDIR/redirect-dns-pending" ]; then
+				with_service_lock sync_redirect_dns reload
+			fi
 		elif [ "$http_failures" = 0 ]; then
 			healthy=$((healthy + 1))
 			[ "$healthy" -ge 2 ] || continue
@@ -455,6 +477,7 @@ monitor_services() {
 				return 1
 			fi
 			intercepting=1
+			origin_refresh_at=0
 			healthy=0
 		else
 			healthy=0
@@ -511,7 +534,10 @@ prepare_supervisor() {
 		printf '%s\n' 'Could not set DNS upstream' > "$RUNDIR/error"
 		return 1
 	fi
-	printf '%s\n' "$lease" > "$RUNDIR/owner"
+	printf '%s\n' "$lease" > "$RUNDIR/owner" || return 1
+	if [ "$mode" = redirect ] && [ -e "$RUNDIR/redirect-dns-pending" ]; then
+		sync_redirect_dns prepare
+	fi
 }
 
 lease=$(mktemp "$RUNDIR/supervisor.XXXXXX") || exit 1

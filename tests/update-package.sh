@@ -45,6 +45,12 @@ mv "$root$ubus_path" "$root$ubus_path.real"
 cat > "$root$ubus_path" <<'EOF'
 #!/bin/sh
 case "$*" in
+	'-t 1 -v list xboxdownload_openwrt')
+		if [ -e /tmp/ubus-status-once ]; then
+			rm /tmp/ubus-status-once
+			exit 7
+		fi
+		;;
 	'-t 1 list service'|'-t 1 wait_for service'|'-t 1 list')
 		[ ! -e /tmp/ubus-probe-down ] || exit 1
 		if [ -e /tmp/ubus-probe-once ]; then
@@ -59,9 +65,10 @@ chmod +x "$root$ubus_path"
 cp "$1" "$root/tmp/installed.apk"
 "$APK_TOOL" mkpkg --info name:curl --info version:999-r0 --info arch:noarch \
 	--files "$lab/curl" --output "$root/tmp/curl-fixture.apk"
-touch "$root/tmp/ubus-probe-once"
+touch "$root/tmp/ubus-probe-once" "$root/tmp/ubus-status-once"
 chroot "$root" apk add --no-network --allow-untrusted /tmp/curl-fixture.apk /tmp/installed.apk
 [ ! -e "$root/tmp/ubus-probe-once" ]
+[ ! -e "$root/tmp/ubus-status-once" ]
 router_ubus call xboxdownload_openwrt status '{}' >/dev/null
 echo 'PASS: live installation registers RPC after a temporary ubus probe failure'
 
@@ -156,12 +163,13 @@ printf '%s\n' "$response" | grep -Eq '"log": *".*signature'
 release "$lab/$filename" "$(sha256sum "$lab/$filename" | cut -d ' ' -f1)"
 # A reload that returns success without re-registering the plugin must trigger a restart.
 sed -i '/^reload_service() {/a\	[ ! -e /tmp/ignore-rpcd-reload ] || return 0' "$root/etc/init.d/rpcd"
-touch "$root/tmp/ignore-rpcd-reload" "$root/tmp/ubus-probe-once"
+touch "$root/tmp/ignore-rpcd-reload" "$root/tmp/ubus-probe-once" "$root/tmp/ubus-status-once"
 previous_rpc=$(router_ubus -v list xboxdownload_openwrt | head -n 1)
 start
 verify_phase 'done'
 rm "$root/tmp/ignore-rpcd-reload"
 [ ! -e "$root/tmp/ubus-probe-once" ]
+[ ! -e "$root/tmp/ubus-status-once" ]
 [ "$(router_ubus -v list xboxdownload_openwrt | head -n 1)" != "$previous_rpc" ]
 rpc status | grep -Eq '"stats":'
 printf '%s\n' "$response" | grep -Eq '"current": *"999\.0\.0-r0"'
