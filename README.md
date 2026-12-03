@@ -43,7 +43,7 @@
 
 ```sh
 installer=$(mktemp /tmp/xboxdownload-installer.XXXXXX) &&
-curl -fsSL -o "$installer" https://raw.githubusercontent.com/Zachery-Liu/luci-app-xboxdownload-openwrt/main/install.sh &&
+uclient-fetch -O "$installer" https://raw.githubusercontent.com/Zachery-Liu/luci-app-xboxdownload-openwrt/main/install.sh &&
 sh "$installer"
 ```
 
@@ -53,7 +53,7 @@ GitHub Raw 访问失败时，可以通过 jsDelivr 下载 `main` 分支的安装
 
 ```sh
 installer=$(mktemp /tmp/xboxdownload-installer.XXXXXX) &&
-curl -fsSL -o "$installer" https://cdn.jsdelivr.net/gh/Zachery-Liu/luci-app-xboxdownload-openwrt@main/install.sh &&
+uclient-fetch -O "$installer" https://cdn.jsdelivr.net/gh/Zachery-Liu/luci-app-xboxdownload-openwrt@main/install.sh &&
 sh "$installer"
 ```
 
