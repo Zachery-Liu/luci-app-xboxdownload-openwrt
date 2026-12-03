@@ -39,6 +39,8 @@
 
 ## 快速开始
 
+参见 Wiki 中的 [快速开始](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B)
+
 带有项目公钥的签名版支持一键安装。在 OpenWrt 25.12 路由器上通过 SSH 以 root 执行以下命令。脚本会检查 GitHub 的最新正式版本，核对公钥与 APK 的 SHA-256，验证 APK 签名，然后导入项目公钥并安装。安装未签名的旧版时，请参照对应 Release 的说明。
 
 如果路由器还没有 `curl`，请先更新 APK 软件源并安装 `curl`。已有 `curl` 可以直接执行安装命令。
