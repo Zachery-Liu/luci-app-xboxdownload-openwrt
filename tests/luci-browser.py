@@ -69,6 +69,10 @@ def configure_reply(state, call, requests):
     elif method == 'getHostHints':
         data = state.get('_hints', hints)
     elif method == 'status':
+        if state.get('_status_failures', 0) > 0:
+            state['_status_failures'] -= 1
+            return {'jsonrpc': '2.0', 'id': call['id'],
+                    'error': {'code': -32000, 'message': 'Object not found'}}
         data = state.copy()
     elif method == 'update_status':
         data = {'current': '1.2.0-r0', 'phase': 'idle', 'installed_at': 1700000000,
@@ -120,7 +124,11 @@ def configure_reply(state, call, requests):
             data = {'error': '' if all(ip_address(value).is_global for value in args['addresses'].splitlines())
                     else 'cdn'}
     elif method == 'clear_logs':
+        failures = state.get('_clear_failures')
+        if failures:
+            return {'jsonrpc': '2.0', 'id': call['id'], 'result': failures.pop(0)}
         state['log'] = ''
+        data = {'error': ''}
     elif method == 'import_nodes':
         data = {'origin': 'github', 'nodes': '93.184.216.21\t示例节点'}
     elif method == 'probe':
@@ -568,8 +576,51 @@ def check_favorite_nodes(browser, theme):
     page.close()
 
 
+def check_rpc_recovery(browser, theme):
+    transient = browser.new_page()
+    state = dict(initial, _status_failures=1)
+    loads = []
+    serve_luci(transient, theme, state, [], loads)
+    transient.goto(base_url + '/service')
+    expect(transient.get_by_text('服务运行中', exact=True)).to_be_visible()
+    assert loads == ['/cgi-bin/luci/' + prefix + '/service']
+    transient.close()
+
+    unavailable = browser.new_page()
+    state = dict(initial, _status_failures=3)
+    serve_luci(unavailable, theme, state, [], [])
+    unavailable.goto(base_url + '/service')
+    expect(unavailable.get_by_role('alert')).to_contain_text('暂时无法读取 Xbox 下载助手状态')
+    expect(unavailable.locator('.cbi-page-actions')).to_have_count(0)
+    unavailable.get_by_role('button', name='重试', exact=True).click()
+    expect(unavailable.get_by_text('服务运行中', exact=True)).to_be_visible()
+    unavailable.close()
+
+
+def check_log_reset_replies(browser, theme):
+    page = browser.new_page()
+    state = dict(initial, _clear_failures=[[7], [0, {}]])
+    serve_luci(page, theme, state, [], [])
+    page.goto(base_url + '/logs')
+    reset = page.get_by_role('button', name='重置日志显示')
+    notice = page.get_by_text('重置日志显示失败。', exact=True)
+    old_log = page.get_by_text('assets1.xboxlive.com -> assets1.xboxlive.cn', exact=True)
+    expect(old_log).to_be_visible()
+    for count in (1, 2):
+        reset.click()
+        expect(notice).to_have_count(count)
+        expect(old_log).to_be_visible()
+    reset.click()
+    expect(old_log).to_have_count(0)
+    page.close()
+
+
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(channel=os.environ.get('PLAYWRIGHT_CHANNEL'), headless=True)
+    check_rpc_recovery(browser, bootstrap)
+    print('PASS: LuCI retries a missing RPC object and presents a retry action after persistent failure')
+    check_log_reset_replies(browser, bootstrap)
+    print('PASS: log reset reports timeouts and empty replies and refreshes only after acknowledgement')
     check_mobile_service(browser, bootstrap)
     print('PASS: phone-width service fields fit and display full DNS addresses and device names')
     check_device_address_change(browser, bootstrap)

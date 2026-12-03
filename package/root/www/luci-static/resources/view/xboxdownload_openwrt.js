@@ -24,7 +24,7 @@ const validateAddresses = rpc.declare({
 const validateBackup = rpc.declare({
 	object: 'xboxdownload_openwrt', method: 'validate_backup', params: ['settings'], reject: true
 });
-const clearLogs = rpc.declare({ object: 'xboxdownload_openwrt', method: 'clear_logs', expect: { '': {} } });
+const clearLogs = rpc.declare({ object: 'xboxdownload_openwrt', method: 'clear_logs', reject: true });
 const extraKeys = ['upstream', 'probe_domain', 'global_ip', 'app_ip', 'ps_ip', 'ns_ip', 'ea_ip', 'battle_ip',
 	'mode', 'filter_aaaa', 'log_mode', 'log_path', 'ipv6_devices', 'device_routes', 'paused_devices'];
 const pendingKey = 'xboxdownload-openwrt.pending-settings';
@@ -158,14 +158,24 @@ function settingsPatch(settings, original) {
 }
 
 return view.extend({
-	load: function() {
+	load: async function() {
 		const cached = session.getLocalData('menu');
 		const oldEntry = cached?.children?.admin?.children?.services?.children?.xboxdownload_openwrt;
 		if (oldEntry?.action?.type === 'view' || (oldEntry?.children && !oldEntry.children.about)) {
 			ui.menu.flushCache();
 			if (session.getLocalData('menu') == null) location.reload();
 		}
-		return getStatus();
+		for (let attempt = 0; attempt < 3; attempt++) {
+			try {
+				const status = await getStatus();
+				if (typeof status?.enabled === 'boolean') return status;
+			} catch (error) { /* rpcd may still be registering the plugin. */ }
+			if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 1000));
+		}
+		return null;
+	},
+	addFooter: function() {
+		return this.stageSettings ? this.super('addFooter', arguments) : E([]);
 	},
 	handleSave: function() {
 		return this.stageSettings();
@@ -178,6 +188,12 @@ return view.extend({
 	},
 
 	render: async function(initial) {
+		if (initial == null) {
+			return E('section', { class: 'cbi-section' }, [
+				E('p', { role: 'alert' }, '暂时无法读取 Xbox 下载助手状态。请稍后重试，或到系统日志查看错误。'),
+				E('button', { type: 'button', class: 'cbi-button cbi-button-action', click: () => location.reload() }, '重试')
+			]);
+		}
 		const nodeLabels = {
 			main_ip: 'Xbox cn1 下载 IP', legacy_ip: 'Xbox cn2 下载 IP', global_ip: 'Xbox com 下载 IP',
 			app_ip: '微软商店 / Xbox 应用 IP', ps_ip: 'PlayStation 下载 IP', ns_ip: 'Nintendo Switch 下载 IP',
@@ -562,7 +578,7 @@ return view.extend({
 			update(state);
 			try {
 				const response = await clearLogs();
-				if (response.error) throw new Error(response.error);
+				if (response?.error !== '') throw new Error('Log reset was not confirmed');
 				update(await getStatus());
 			} catch (error) {
 				notify('重置日志显示失败。');

@@ -40,11 +40,31 @@ chroot "$root" /sbin/logd -S 64 &
 router_ubus wait_for log
 chroot "$root" /etc/init.d/rpcd start
 router_ubus wait_for session
+ubus_path=$(chroot "$root" sh -c 'command -v ubus')
+mv "$root$ubus_path" "$root$ubus_path.real"
+cat > "$root$ubus_path" <<'EOF'
+#!/bin/sh
+case "$*" in
+	'-t 1 list service'|'-t 1 wait_for service'|'-t 1 list')
+		[ ! -e /tmp/ubus-probe-down ] || exit 1
+		if [ -e /tmp/ubus-probe-once ]; then
+			rm /tmp/ubus-probe-once
+			exit 1
+		fi
+		;;
+esac
+exec "$0.real" "$@"
+EOF
+chmod +x "$root$ubus_path"
 cp "$1" "$root/tmp/installed.apk"
 "$APK_TOOL" mkpkg --info name:curl --info version:999-r0 --info arch:noarch \
 	--files "$lab/curl" --output "$root/tmp/curl-fixture.apk"
+touch "$root/tmp/ubus-probe-once"
 chroot "$root" apk add --no-network --allow-untrusted /tmp/curl-fixture.apk /tmp/installed.apk
+[ ! -e "$root/tmp/ubus-probe-once" ]
 router_ubus call xboxdownload_openwrt status '{}' >/dev/null
+echo 'PASS: live installation registers RPC after a temporary ubus probe failure'
+
 chroot "$root" uci set xboxdownload_openwrt.main.log_mode=all
 chroot "$root" uci commit xboxdownload_openwrt
 
@@ -136,11 +156,12 @@ printf '%s\n' "$response" | grep -Eq '"log": *".*signature'
 release "$lab/$filename" "$(sha256sum "$lab/$filename" | cut -d ' ' -f1)"
 # A reload that returns success without re-registering the plugin must trigger a restart.
 sed -i '/^reload_service() {/a\	[ ! -e /tmp/ignore-rpcd-reload ] || return 0' "$root/etc/init.d/rpcd"
-touch "$root/tmp/ignore-rpcd-reload"
+touch "$root/tmp/ignore-rpcd-reload" "$root/tmp/ubus-probe-once"
 previous_rpc=$(router_ubus -v list xboxdownload_openwrt | head -n 1)
 start
 verify_phase 'done'
 rm "$root/tmp/ignore-rpcd-reload"
+[ ! -e "$root/tmp/ubus-probe-once" ]
 [ "$(router_ubus -v list xboxdownload_openwrt | head -n 1)" != "$previous_rpc" ]
 rpc status | grep -Eq '"stats":'
 printf '%s\n' "$response" | grep -Eq '"current": *"999\.0\.0-r0"'
@@ -151,13 +172,14 @@ rpc update_check | grep -Eq '"available": *false'
 echo 'PASS: online update rejects bad hashes and unsigned APKs, installs a signed newer version and retains UCI settings'
 
 # A successful but ineffective reload must also be recovered during removal.
-touch "$root/tmp/ignore-rpcd-reload"
+touch "$root/tmp/ignore-rpcd-reload" "$root/tmp/ubus-probe-once"
 if ! removal=$(chroot "$root" apk --repositories-file /dev/null --no-network del "$name" 2>&1); then
 	printf '%s\n' "$removal" >&2
 	exit 1
 fi
 printf '%s\n' "$removal" | grep -Fq 'RPC cleanup did not finish after reload. Restarting rpcd.'
 rm "$root/tmp/ignore-rpcd-reload"
+[ ! -e "$root/tmp/ubus-probe-once" ]
 objects=$(router_ubus list)
 printf '%s\n' "$objects" | grep -Fxq session
 ! printf '%s\n' "$objects" | grep -Fxq xboxdownload_openwrt
@@ -208,3 +230,14 @@ grep -Fxq "安装完成  $version" "$lab/install.log"
 cmp "$trusted_key" "$fixture_key"
 rpc update_status | grep -Eq '"current": *"999\.0\.0-r0"'
 echo 'PASS: first-install script checks the pinned key and installs a verified APK without curl or an existing project key'
+
+cp package/post-install package/post-deinstall "$root/tmp/"
+touch "$root/tmp/ubus-probe-down"
+for hook in post-install post-deinstall; do
+	if chroot "$root" sh "/tmp/$hook" > "$lab/hook.log" 2>&1; then
+		echo "$hook treated a persistent ubus error as an offline rootfs" >&2
+		exit 1
+	fi
+	grep -Fq 'Could not reach procd over ubus' "$lab/hook.log"
+done
+echo 'PASS: package hooks report when ubus stays unavailable on a running system'

@@ -18,10 +18,17 @@ wait_for_rpc_removal() {
 }
 
 refresh_rpcd_after_removal() {
-	local objects
-	# An offline rootfs has no running procd or rpcd to refresh.
-	[ "$(ubus -t 1 list service 2>/dev/null)" = service ] || return 0
-	objects=$(ubus -t 1 list 2>/dev/null) || return 1
+	local objects attempt
+	# A live router can temporarily lose its ubus socket while ubusd is unavailable.
+	[ -S /var/run/ubus/ubus.sock ] || [ "$(cat /proc/1/comm 2>/dev/null)" = procd ] || return 0
+	for attempt in 1 2 3; do
+		if objects=$(ubus -t 1 list 2>/dev/null) && printf '%s\n' "$objects" | grep -Fxq service; then break; fi
+		if [ "$attempt" -eq 3 ]; then
+			echo 'Could not reach procd over ubus to clean up Xbox Download RPC.' >&2
+			return 1
+		fi
+		sleep 1
+	done
 	# Leave rpcd stopped if it is already stopped and no registration remains.
 	if ! printf '%s\n' "$objects" | grep -Fxq session &&
 		! printf '%s\n' "$objects" | grep -Fxq xboxdownload_openwrt; then
