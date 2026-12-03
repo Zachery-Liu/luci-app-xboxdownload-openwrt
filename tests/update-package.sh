@@ -150,8 +150,21 @@ printf '%s\n' "$response" | grep -Fq 'RPC registration did not refresh. Restarti
 rpc update_check | grep -Eq '"available": *false'
 echo 'PASS: online update rejects bad hashes and unsigned APKs, installs a signed newer version and retains UCI settings'
 
-# Start with the plugin removed and use the stock download tool entry point.
-chroot "$root" apk --repositories-file /dev/null --no-network del "$name"
+# A successful but ineffective reload must also be recovered during removal.
+touch "$root/tmp/ignore-rpcd-reload"
+if ! removal=$(chroot "$root" apk --repositories-file /dev/null --no-network del "$name" 2>&1); then
+	printf '%s\n' "$removal" >&2
+	exit 1
+fi
+printf '%s\n' "$removal" | grep -Fq 'RPC cleanup did not finish after reload. Restarting rpcd.'
+rm "$root/tmp/ignore-rpcd-reload"
+objects=$(router_ubus list)
+printf '%s\n' "$objects" | grep -Fxq session
+! printf '%s\n' "$objects" | grep -Fxq xboxdownload_openwrt
+[ ! -e "$root/usr/libexec/rpcd/xboxdownload_openwrt" ]
+echo 'PASS: uninstall clears the RPC registration when reload does not take effect'
+
+# Exercise fresh installation through the stock download tool entry point.
 for file in "$root"/etc/apk/repositories.d/*.list "$root/etc/apk/repositories"; do
 	[ ! -f "$file" ] || : > "$file"
 done

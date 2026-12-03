@@ -1,6 +1,39 @@
 #!/bin/sh
 
 [ -z "$IPKG_INSTROOT" ] && [ "$IPKG_NO_SCRIPT" != 1 ] || exit 0
+
+wait_for_rpc_removal() {
+	local objects attempt
+	for attempt in 0 1 2 3 4 5; do
+		# Check a full listing so a ubus error cannot look like a missing object.
+		if objects=$(ubus -t 1 list 2>/dev/null) &&
+			printf '%s\n' "$objects" | grep -Fxq session &&
+			! printf '%s\n' "$objects" | grep -Fxq xboxdownload_openwrt; then
+			return 0
+		fi
+		[ "$attempt" -lt 5 ] || break
+		sleep 1
+	done
+	return 1
+}
+
+refresh_rpcd_after_removal() {
+	local objects
+	# An offline rootfs has no running procd or rpcd to refresh.
+	[ "$(ubus -t 1 list service 2>/dev/null)" = service ] || return 0
+	objects=$(ubus -t 1 list 2>/dev/null) || return 1
+	# Leave rpcd stopped if it is already stopped and no registration remains.
+	if ! printf '%s\n' "$objects" | grep -Fxq session &&
+		! printf '%s\n' "$objects" | grep -Fxq xboxdownload_openwrt; then
+		return 0
+	fi
+	if /etc/init.d/rpcd reload && wait_for_rpc_removal; then
+		return 0
+	fi
+	echo 'Xbox Download RPC cleanup did not finish after reload. Restarting rpcd.' >&2
+	/etc/init.d/rpcd restart && wait_for_rpc_removal
+}
+
 status=0
 # Retry in case apk completed removal after a failed pre-deinstall hook.
 if ! nft -f - <<'EOF'
@@ -15,5 +48,10 @@ history=/etc/xboxdownload_openwrt
 rm -f "$history/installed-at" "$history/checked-at"
 rmdir "$history" 2>/dev/null || true
 rm -f /tmp/luci-indexcache.*
-/etc/init.d/rpcd reload >/dev/null 2>&1 || true
+if ! refresh_rpcd_after_removal; then
+	message='Xbox Download RPC cleanup could not be verified after package removal'
+	printf '%s\n' "$message" >&2
+	logger -t xboxdownload_openwrt "$message"
+	status=1
+fi
 exit "$status"
