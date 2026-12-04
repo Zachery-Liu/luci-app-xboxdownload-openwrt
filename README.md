@@ -41,9 +41,11 @@
 
 参见 Wiki 中的 [快速开始](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B)
 
-带有项目公钥的签名版支持一键安装。在 OpenWrt 25.12 路由器上通过 SSH 以 root 执行以下命令。脚本会检查 GitHub 的最新正式版本，核对公钥与 APK 的 SHA-256，验证 APK 签名，然后导入项目公钥并安装。安装未签名的旧版时，请参照对应 Release 的说明。
+建议优先使用新版 OpenWrt。通过 SSH 以 root 执行下方命令，脚本会识别固件的包管理器，从最新正式版的 Release 安装清单选择 APK 或 IPK，核对公钥及安装包的 SHA-256，并验证项目签名。APK 安装时会导入项目公钥，IPK 安装时由 `opkg` 补齐依赖。
 
-如果路由器还没有 `curl`，请先更新 APK 软件源并安装 `curl`。已有 `curl` 可以直接执行安装命令。
+**可用版本** · APK 已支持一键安装。IPK 一键安装、LuCI 内升级和固定地址安装清单从 `v1.3.0` 正式发布后可用。
+
+如果路由器还没有 `curl`，使用 `apk` 的固件先执行 `apk update && apk add curl`，使用 `opkg` 的固件先执行 `opkg update && opkg install curl`。已有 `curl` 可以直接执行安装命令。
 
 ```sh
 apk update && apk add curl
@@ -57,7 +59,7 @@ sh "$installer"
 
 **jsDelivr 备用入口**
 
-GitHub Raw 访问失败时，可以通过 jsDelivr 下载 `main` 分支的安装脚本。分支链接有缓存，脚本刚更新时优先使用上面的 GitHub Raw 命令。安装包和公钥仍从 GitHub Release 下载，APK 仍会验签。
+GitHub Raw 访问失败时，可以通过 jsDelivr 下载 `main` 分支的安装脚本。分支链接有缓存，脚本刚更新时优先使用上面的 GitHub Raw 命令。安装包和公钥仍从 GitHub Release 下载，两种包均会验签。
 
 ```sh
 installer=$(mktemp /tmp/xboxdownload-installer.XXXXXX) &&
@@ -65,12 +67,12 @@ curl -fsSL -o "$installer" https://cdn.jsdelivr.net/gh/Zachery-Liu/luci-app-xbox
 sh "$installer"
 ```
 
-也可以从 [GitHub Releases](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases) 下载 APK 手动安装。首次安装签名版本时，将核对过的[项目公钥](package/xboxdownload-openwrt-release.pem)放入路由器的 `/etc/apk/keys/`，再运行 `apk add /tmp/实际文件名.apk`。安装 v1.1.0 等旧版时，请参照对应 Release 的说明。
+也可以从 GitHub Releases 下载对应的签名包和校验文件后手动安装。APK 将核对过的公钥放入 `/etc/apk/keys/` 后，用 `apk add` 验签并安装。IPK 先用 OpenSSL 验证独立的 `.ipk.sig`，再用 `opkg install` 安装。完整命令见 [Wiki 首次安装指南](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B#2-%E5%AE%89%E8%A3%85%E6%8F%92%E4%BB%B6)。安装 v1.1.0 等旧版时，请参照对应 Release 的说明。
 
 1. 在 LuCI 打开「服务 → Xbox 下载助手」，在「设备」页添加 Xbox，点击「保存并应用」，再点击「启动服务」。建议给 Xbox 配置 DHCP 静态租约，避免换 IP 后加速失效。
 2. 在 Xbox 打开「设置 → 常规 → 网络设置 → 高级设置 → DNS 设置」，选择「自动」，并确认主机收到了这台路由器的 DNS。
 3. 要手动选节点，可在「测速」页导入并测试节点，点「选用」填入下载线路，再点「保存并应用」使其生效。
-4. 从 1.2.0 起，在「关于」页点击「检查更新」，可以安装 GitHub 上更新的正式版本。路由器校验包的 SHA-256 和项目签名后安装，并保留现有配置。
+4. APK 从 1.2.0 起、IPK 从 1.3.0 起，可以在「关于」页检查并安装更新。路由器校验包的 SHA-256 和项目签名后安装，并保留现有配置。
 
 cn1、cn2 使用上游的 IPv4 节点名单。「Akamai IP (IPv6)」可选 Xbox com 等 Akamai 测速目标。「DNS + HTTP 302」模式下，符合条件的 `.com` HTTP 请求跳转到国内 CDN，同域名的 HTTPS 仍连接原站。手动指定 Xbox com 节点后，设备直接连接对应节点。
 
@@ -120,7 +122,7 @@ cn1、cn2 使用上游的 IPv4 节点名单。「Akamai IP (IPv6)」可选 Xbox 
 
 ## 下载与文档
 
-- **[GitHub Releases](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases)**：获取 OpenWrt APK 安装包。
+- **[GitHub Releases](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases)**：获取 OpenWrt 安装包和校验文件。
 - **[项目 Wiki](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki)**：安装说明、配置教程及常见问题。
 
 ## 致谢与开源协议

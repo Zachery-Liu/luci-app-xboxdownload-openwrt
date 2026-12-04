@@ -39,7 +39,7 @@ download() (
 	if [ "$downloader" = curl ]; then
 		meter=--no-progress-meter
 		timeout=15
-		case "$1" in *.apk) meter=--progress-meter; timeout=90 ;; esac
+		case "$1" in *.apk|*.ipk) meter=--progress-meter; timeout=90 ;; esac
 		curl -q --fail "$meter" --show-error --location --max-redirs 5 \
 			--proto '=https' --proto-redir '=https' --connect-timeout 8 \
 			--max-time "$timeout" --output "$1" "$2"
@@ -54,7 +54,82 @@ hash_matches() {
 }
 
 installed_version() {
-	LC_ALL=C apk query --from installed --fields version "$1" 2>/dev/null | sed -n 's/^Version: //p'
+	if [ "$manager" = opkg ]; then
+		LC_ALL=C opkg status "$name" 2>/dev/null | awk '
+			/^Version: / { version=$2 }
+			/^Status: .* installed$/ { print version; exit }
+		'
+	else
+		LC_ALL=C apk query --from installed --fields version "$name" 2>/dev/null | sed -n 's/^Version: //p'
+	fi
+}
+
+newer_is_installed() {
+	[ -n "$current" ] || return 1
+	if [ "$manager" = opkg ]; then
+		opkg compare-versions "$current" '>>' "$version"
+	else
+		[ "$(apk version -t "$current" "$version")" = '>' ]
+	fi
+}
+
+detect_manager() {
+	manager=
+	if command -v apk >/dev/null 2>&1 && [ -s /lib/apk/db/installed ]; then
+		manager=apk
+	fi
+	if command -v opkg >/dev/null 2>&1 && [ -s /usr/lib/opkg/status ]; then
+		[ -z "$manager" ] || fail "发现两套包管理器的已安装记录，请到 $project_url/releases 手动下载适用的安装包。"
+		manager=opkg
+	fi
+	[ -n "$manager" ] || fail "无法确定路由器使用的包管理器，请到 $project_url/releases 查看安装说明。"
+}
+
+verify_apk() {
+	if ! signature=$(apk --keys-dir "$work/keys" verify "$artifact" 2>&1); then
+		printf '%s\n' "$signature" >&2
+		fail 'APK 签名验证失败。'
+	fi
+	info=$(LC_ALL=C apk --keys-dir "$work/keys" adbdump "$artifact") || fail '无法读取 APK 信息。'
+	fields=$(printf '%s\n' "$info" | awk '
+		/^info:$/ { inside=1; next }
+		/^[^ ]/ { inside=0 }
+		inside && /^  name: / { name=$2 }
+		inside && /^  version: / { version=$2 }
+		inside && /^  arch: / { arch=$2 }
+		END { print name, version, arch }
+	')
+	[ "$fields" = "$name $version noarch" ] || fail 'APK 的包名、版本或架构与发布信息不一致。'
+}
+
+verify_ipk() {
+	if ! command -v openssl >/dev/null 2>&1; then
+		printf '%s\n' '  正在从路由器软件源安装验签工具 openssl-util'
+		opkg update && opkg install openssl-util || fail '无法从路由器软件源安装 IPK 验签工具。'
+		feeds_ready=1
+	fi
+	openssl dgst -sha256 -verify "$work/keys/$key" -signature "$work/ipk.sig" "$artifact" ||
+		fail 'IPK 签名验证失败。'
+	info=$(tar -xzOf "$artifact" ./control.tar.gz | tar -xzOf - ./control) || fail '无法读取 IPK 信息。'
+	fields=$(printf '%s\n' "$info" | awk '
+		/^Package: / { name=$2 }
+		/^Version: / { version=$2 }
+		/^Architecture: / { arch=$2 }
+		END { print name, version, arch }
+	')
+	[ "$fields" = "$name $version all" ] || fail 'IPK 的包名、版本或架构与发布信息不一致。'
+}
+
+install_apk() {
+	mkdir -p "$keys_dir" || fail '无法创建系统公钥目录。'
+	if [ -e "$trusted_key" ] || [ -L "$trusted_key" ]; then
+		hash_matches "$trusted_key" "$key_hash" || fail "现有公钥内容不同，请检查 $trusted_key。"
+	else
+		key_tmp=$(mktemp "$keys_dir/.xboxdownload-key.XXXXXX") || fail '无法写入项目公钥。'
+		cp "$work/keys/$key" "$key_tmp" && chmod 0644 "$key_tmp" && mv -f "$key_tmp" "$trusted_key" ||
+			fail '无法导入项目公钥。'
+	fi
+	apk --wait 15 add "$artifact" || fail 'APK 安装失败，请查看上方的 apk 输出。'
 }
 
 install_main() {
@@ -73,10 +148,13 @@ install_main() {
 	step 1/5 '检查安装环境'
 	[ "$(id -u)" = 0 ] || fail '请在路由器上使用 root 执行。'
 	passed '运行权限 root'
-	[ -r /etc/openwrt_release ] && command -v apk >/dev/null 2>&1 &&
-		command -v jsonfilter >/dev/null 2>&1 || fail '需要使用 APK 包管理器的 OpenWrt。'
-	apk_version=$(apk --version) || fail '无法读取 apk 版本。'
-	passed "OpenWrt，$apk_version"
+	[ -r /etc/openwrt_release ] && command -v jsonfilter >/dev/null 2>&1 || fail '请使用支持的 OpenWrt 固件。'
+	detect_manager
+	case "$manager" in
+		apk) format=APK; prefix="$name-"; suffix=.apk; file_pattern="^$name-[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+\.apk$" ;;
+		opkg) format=IPK; prefix="${name}_"; suffix=_all.ipk; file_pattern="^${name}_[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+_all\.ipk$" ;;
+	esac
+	passed "OpenWrt，包管理器 $manager"
 	if command -v curl >/dev/null 2>&1; then
 		downloader=curl
 	elif command -v uclient-fetch >/dev/null 2>&1; then
@@ -96,17 +174,26 @@ install_main() {
 
 	step 2/5 '查询 GitHub 正式版本'
 	metadata="$work/release.json"
-	download "$metadata" "https://api.github.com/repos/$repo/releases/latest" ||
-		fail '无法获取 GitHub 发布信息。'
+	if download "$metadata" "$project_url/releases/latest/download/install-manifest.json" 2>/dev/null; then
+		[ "$(jsonfilter -i "$metadata" -e '@.schema')" = 1 ] || fail '无法读取安装清单版本。'
+		passed '已读取 Release 安装清单'
+	else
+		# Older releases do not include an installation manifest.
+		download "$metadata" "https://api.github.com/repos/$repo/releases/latest" ||
+			fail "无法获取 GitHub 发布信息，请前往 $project_url/releases 查看安装说明。"
+	fi
 	assets=$(jsonfilter -i "$metadata" -e '@.assets[@.state="uploaded"].name') ||
 		fail '无法读取发布附件。'
 	printf '%s\n' "$assets" | grep -Fxq "$key" ||
 		fail '当前正式版本尚未提供签名安装包，请查看项目 Releases。'
-	file=$(printf '%s\n' "$assets" | LC_ALL=C grep -E "^$name-[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+\.apk$") ||
-		fail '发布中找不到安装包。'
-	case "$file" in *[!A-Za-z0-9.-]*) fail '发布中存在多个安装包。' ;; esac
-	version=${file#"$name"-}
-	version=${version%.apk}
+	file=$(printf '%s\n' "$assets" | LC_ALL=C grep -E "$file_pattern") ||
+		fail "当前正式版本没有 $format 安装包，请查看 $project_url/releases。"
+	case "$file" in *[!A-Za-z0-9._-]*) fail '发布中存在多个安装包。' ;; esac
+	if [ "$manager" = opkg ]; then
+		printf '%s\n' "$assets" | grep -Fxq "$file.sig" || fail '当前 IPK 缺少项目签名。'
+	fi
+	version=${file#"$prefix"}
+	version=${version%"$suffix"}
 	tag=$(jsonfilter -i "$metadata" -e '@.tag_name') || fail '无法读取发布标签。'
 	[ "$tag" = "v${version%-r*}" ] || [ "$tag" = "v$version" ] ||
 		fail '发布标签与安装包版本不一致。'
@@ -118,8 +205,8 @@ install_main() {
 		fail '安装包校验值有误。'
 	passed "发布标签 $tag 与安装包版本匹配"
 
-	current=$(installed_version "$name")
-	if [ -n "$current" ] && [ "$(apk version -t "$current" "$version")" = '>' ]; then
+	current=$(installed_version)
+	if newer_is_installed; then
 		printf '已安装较新的版本 %s。\n' "$current"
 		separator
 		return
@@ -136,45 +223,35 @@ install_main() {
 	hash_matches "$work/keys/$key" "$key_hash" || fail '项目公钥的 SHA-256 不匹配。'
 	passed '项目公钥 SHA-256'
 	printf '  正在下载 %s\n' "$file"
-	download "$artifact" "$base/$file" || fail 'APK 下载失败。'
-	hash_matches "$artifact" "$checksum" || fail 'APK 的 SHA-256 校验失败。'
-	passed 'APK 文件 SHA-256'
+	download "$artifact" "$base/$file" || fail "$format 下载失败。"
+	hash_matches "$artifact" "$checksum" || fail "$format 的 SHA-256 校验失败。"
+	passed "$format 文件 SHA-256"
 
 	step 4/5 '验证签名和软件包信息'
-	if ! signature=$(apk --keys-dir "$work/keys" verify "$artifact" 2>&1); then
-		printf '%s\n' "$signature" >&2
-		fail 'APK 签名验证失败。'
-	fi
-	passed 'APK 项目签名'
-	info=$(LC_ALL=C apk --keys-dir "$work/keys" adbdump "$artifact") ||
-		fail '无法读取 APK 信息。'
-	fields=$(printf '%s\n' "$info" | awk '
-		/^info:$/ { inside=1; next }
-		/^[^ ]/ { inside=0 }
-		inside && /^  name: / { name=$2 }
-		inside && /^  version: / { version=$2 }
-		inside && /^  arch: / { arch=$2 }
-		END { print name, version, arch }
-	')
-	[ "$fields" = "$name $version noarch" ] || fail 'APK 的包名、版本或架构与发布信息不一致。'
-	passed '包名、版本和架构匹配（noarch）'
-
-	step 5/5 '安装 APK'
-	mkdir -p "$keys_dir" || fail '无法创建系统公钥目录。'
-	if [ -e "$trusted_key" ] || [ -L "$trusted_key" ]; then
-		hash_matches "$trusted_key" "$key_hash" || fail "现有公钥内容不同，请检查 $trusted_key。"
+	feeds_ready=0
+	if [ "$manager" = opkg ]; then
+		download "$work/ipk.sig" "$base/$file.sig" || fail 'IPK 签名下载失败。'
+		verify_ipk
 	else
-		key_tmp=$(mktemp "$keys_dir/.xboxdownload-key.XXXXXX") || fail '无法写入项目公钥。'
-		cp "$work/keys/$key" "$key_tmp" && chmod 0644 "$key_tmp" && mv -f "$key_tmp" "$trusted_key" ||
-			fail '无法导入项目公钥。'
+		verify_apk
 	fi
-	apk --wait 15 add "$artifact" || fail 'APK 安装失败，请查看上方的 apk 输出。'
-	[ "$(installed_version "$name")" = "$version" ] || fail '无法确认已安装的版本。'
+	passed "$format 项目签名"
+	passed '包名、版本和架构匹配'
+
+	step 5/5 "安装 $format"
+	if [ "$manager" = opkg ]; then
+		[ "$feeds_ready" = 1 ] || opkg update || fail '无法更新 opkg 软件源。'
+		opkg install "$artifact" || fail 'IPK 安装失败，请查看上方的 opkg 输出。'
+	else
+		install_apk
+	fi
+	[ "$(installed_version)" = "$version" ] || fail '无法确认已安装的版本。'
 	passed "已核对安装版本 $version"
 
 	printf '\n'
 	separator
 	printf '%s\n' "安装完成  $version" 'LuCI 入口  服务 → Xbox 下载助手' "使用文档  $project_url/wiki"
+	[ "$manager" != opkg ] || printf '%s\n' '建议优先使用新版 OpenWrt。'
 	separator
 }
 

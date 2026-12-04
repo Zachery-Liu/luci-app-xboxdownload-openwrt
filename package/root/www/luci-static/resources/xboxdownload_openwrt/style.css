@@ -38,7 +38,7 @@
 	overflow-wrap: anywhere;
 }
 
-.xb-app .xb-about .cbi-section > :is(.xb-update-versions, .xb-update-actions, [role="status"]) {
+.xb-app .xb-about .cbi-section > :is(.xb-update-versions, .xb-update-actions, .xb-update-note, [role="status"]) {
 	margin: .875rem 1rem;
 }
 

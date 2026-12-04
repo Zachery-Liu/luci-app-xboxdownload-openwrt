@@ -19,14 +19,17 @@ const phases = {
 const errors = {
 	network: '无法连接 GitHub 检查更新，请稍后再试。',
 	metadata: '发布信息或安装包版本有误，请查看发布页。',
-	version: '无法读取当前安装版本，请检查此插件的 APK 安装状态。',
+	version: '无法读取当前安装版本，请检查插件的安装状态。',
+	no_ipk: '最新正式版暂未提供 IPK，请在下载页查看可用版本。',
+	no_ipk_signature: '最新正式版的 IPK 暂未提供项目签名，请在下载页查看可用版本。',
 	storage: '路由器无法为更新创建临时文件，请检查可用空间。',
 	busy: '配置或更新正在处理中，请稍后再试。',
 	changed: '可安装版本已变化，请重新检查更新。',
 	download: '安装包下载失败，请检查路由器到 GitHub 的连接。',
 	integrity: '安装包大小或 SHA-256 校验失败。',
 	signature: '安装包未通过项目发布签名验证。',
-	install: 'APK 安装失败，请查看路由器的 APK 日志。',
+	feeds: '无法更新 opkg 软件源，请查看本次日志。',
+	install: '软件包安装失败，请查看本次日志。',
 	service: '已更新安装包，但加速服务未恢复，请查看系统日志。',
 	interrupted: '更新进程中断，请核对当前版本后重试。'
 };
@@ -144,6 +147,12 @@ return baseclass.extend({
 		const message = E('p', { role: 'status', 'aria-live': 'polite', hidden: true });
 		const check = button('检查更新', 'action');
 		const install = button('安装更新', 'apply');
+		const downloads = project + '/releases';
+		const download = link(downloads, '前往下载');
+		download.className = 'cbi-button cbi-button-action';
+		download.hidden = true;
+		const ipkNote = E('p', { class: 'xb-update-note', hidden: true },
+			'本机固件使用 opkg 包管理器。建议优先使用新版 OpenWrt。');
 		const reload = button('刷新页面', 'action');
 		const logToggle = button('查看本次日志', 'neutral');
 		const { panel: logs, textarea: output } = await renderLog();
@@ -173,12 +182,13 @@ return baseclass.extend({
 					E('dt', {}, '上次更新时间'), E('dd', {}, installedAt),
 					E('dt', {}, '最近检查时间'), E('dd', {}, checkedAt)
 				]),
-				E('div', { class: 'xb-row xb-update-actions' }, [check, install, reload, logToggle]),
-				message
+				E('div', { class: 'xb-row xb-update-actions' }, [check, install, download, reload, logToggle]),
+				ipkNote, message
 			]),
 			logs, releaseNotes
 		]);
 		let release, busy = false, tracking = false, timer, failures = 0;
+		let isIpk = false;
 		let requiresReload = false;
 		let hasFailureLog = false, showFailureLog = false;
 
@@ -191,6 +201,10 @@ return baseclass.extend({
 			check.disabled = busy || tracking || requiresReload;
 			install.hidden = !writable || !release?.available || requiresReload;
 			install.disabled = busy || tracking;
+			download.hidden = ipkNote.hidden = !isIpk;
+			download.href = isIpk && release?.asset
+				? downloads + '/download/' + encodeURIComponent(release.tag) + '/' + encodeURIComponent(release.asset)
+				: downloads;
 			reload.hidden = !requiresReload;
 			logToggle.hidden = tracking || !hasFailureLog;
 			logToggle.textContent = showFailureLog ? '收起日志' : '查看本次日志';
@@ -204,6 +218,7 @@ return baseclass.extend({
 			updateControls();
 			try {
 				const state = await updateStatus();
+				isIpk = state.package_format === 'ipk';
 				const wasTracking = tracking;
 				current.textContent = state.current || '无法读取';
 				showTime(installedAt, state.installed_at, '暂无记录');
@@ -250,6 +265,7 @@ return baseclass.extend({
 			updateControls();
 			try {
 				const result = await checkUpdate();
+				isIpk = result.package_format === 'ipk';
 				current.textContent = result.current || '无法读取';
 				if (result.checked_at) showTime(checkedAt, result.checked_at, '从未检查');
 				if (result.error) throw new Error(result.error);
@@ -259,7 +275,8 @@ return baseclass.extend({
 				releaseNotes.hidden = false;
 				showMessage(result.available ? '发现可安装的更新。' : '当前版本已是最新。');
 			} catch (error) {
-				latest.textContent = '检查失败';
+				latest.textContent = error.message === 'no_ipk' ? '暂无 IPK'
+					: error.message === 'no_ipk_signature' ? '暂无签名 IPK' : '检查失败';
 				showMessage(errors[error.message] || '检查更新失败，请稍后再试。');
 			} finally {
 				busy = false;

@@ -76,7 +76,7 @@ def configure_reply(state, call, requests):
         data = state.copy()
     elif method == 'update_status':
         data = {'current': '1.2.0-r0', 'phase': 'idle', 'installed_at': 1700000000,
-                'checked_at': state.get('_checked_at')}
+                'checked_at': state.get('_checked_at'), 'package_format': state.get('_package_format', 'apk')}
         if state.get('_updates'):
             stages = state['_update_stages']
             phase = stages.pop(0) if stages else state.get('_update_outcome', 'done')
@@ -90,7 +90,12 @@ def configure_reply(state, call, requests):
     elif method == 'update_check':
         state['_checked_at'] = 1700000030
         data = {'current': '1.2.0-r0', 'latest': '1.2.1-r0', 'tag': 'v1.2.1', 'available': True,
-                'checked_at': state['_checked_at'], 'notes': release_notes}
+                'checked_at': state['_checked_at'], 'notes': release_notes,
+                'package_format': state.get('_package_format', 'apk')}
+        if data['package_format'] == 'ipk':
+            data['asset'] = 'luci-app-xboxdownload-openwrt_1.2.1-r0_all.ipk'
+        if state.get('_update_check_error'):
+            data['error'] = state['_update_check_error']
     elif method == 'update_start':
         state.setdefault('_updates', []).append(args['version'])
         state['_update_stages'] = ['installing', 'reconnecting']
@@ -316,6 +321,8 @@ def check_about(browser, theme):
     expect(about.get_by_role('link', name='AGPL-3.0-only')).to_have_attribute('href', project + '/blob/main/LICENSE')
     expect(about.get_by_role('link', name=project, exact=True)).to_have_attribute('href', project)
     expect(about.get_by_text('1.2.0-r0', exact=True)).to_be_visible()
+    expect(about.get_by_text('本机固件使用 opkg', exact=False)).to_be_hidden()
+    expect(about.get_by_role('link', name='前往下载')).to_be_hidden()
     expect(timestamps.nth(0)).to_have_attribute('datetime', '2023-11-14T22:13:20.000Z')
     expect(timestamps.nth(1)).to_have_text('从未检查')
     expect(logs).to_be_hidden()
@@ -324,6 +331,8 @@ def check_about(browser, theme):
     assert len(loads) == 1
     about.get_by_role('button', name='检查更新').click()
     expect(about.get_by_role('link', name='1.2.1-r0')).to_be_visible()
+    expect(about.get_by_role('button', name='安装更新')).to_be_visible()
+    expect(about.get_by_role('link', name='前往下载')).to_be_hidden()
     expect(timestamps.nth(1)).to_have_attribute('datetime', '2023-11-14T22:13:50.000Z')
     expect(notes.get_by_role('heading', name='更新说明')).to_be_visible()
     expect(notes.get_by_role('heading', name='更新内容')).to_be_visible()
@@ -372,6 +381,45 @@ def check_about(browser, theme):
     expect(timestamps.nth(0)).to_have_attribute('datetime', '2023-11-14T22:14:20.000Z')
     expect(timestamps.nth(1)).to_have_attribute('datetime', '2023-11-14T22:13:50.000Z')
     expect(about.get_by_role('button', name='检查更新')).to_be_enabled()
+    page.close()
+
+
+def check_ipk_about(browser, theme):
+    page = browser.new_page(viewport={'width': 320, 'height': 800})
+    state = dict(initial, _package_format='ipk')
+    serve_luci(page, theme, state, [], [])
+    page.goto(base_url + '/service')
+    page.locator('#tabmenu').get_by_role('link', name='关于', exact=True).click()
+    about = page.locator('.xb-about')
+    downloads = 'https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases'
+    download = about.get_by_role('link', name='前往下载')
+    expect(download).to_have_attribute('href', downloads)
+    note = about.get_by_text('本机固件使用 opkg 包管理器。建议优先使用新版 OpenWrt。', exact=True)
+    expect(note).to_be_visible()
+    for width in (320, 1024):
+        page.set_viewport_size({'width': width, 'height': 800})
+        assert note.bounding_box()['x'] == about.locator('.xb-update-actions').bounding_box()['x']
+        assert note.bounding_box()['x'] == about.locator('.xb-update-versions').bounding_box()['x']
+    check = about.get_by_role('button', name='检查更新')
+    check.click()
+    expect(about.get_by_text('发现可安装的更新。')).to_be_visible()
+    expect(download).to_have_attribute('href', downloads + '/download/v1.2.1/luci-app-xboxdownload-openwrt_1.2.1-r0_all.ipk')
+    install = about.get_by_role('button', name='安装更新')
+    install.click()
+    modal = page.get_by_role('dialog')
+    expect(modal.get_by_text('将安装版本 1.2.1-r0', exact=False)).to_be_visible()
+    modal.get_by_role('button', name='取消').click()
+    state['_update_check_error'] = 'no_ipk'
+    check.click()
+    expect(about.get_by_text('最新正式版暂未提供 IPK，请在下载页查看可用版本。')).to_be_visible()
+    expect(download).to_have_attribute('href', downloads)
+    assert '_updates' not in state
+    state.pop('_update_check_error')
+    check.click()
+    install.click()
+    modal.get_by_role('button', name='确认安装').click()
+    expect(about.get_by_text('更新完成，请刷新页面加载新版本。')).to_be_visible()
+    assert state['_updates'] == ['1.2.1-r0']
     page.close()
 
 
@@ -629,6 +677,8 @@ with sync_playwright() as playwright:
     print('PASS: service address notice is independent and a confirmed device move keeps the full draft profile')
     check_about(browser, bootstrap)
     print('PASS: About shows update times and release notes directly, confirms upgrades and reconnects during installation')
+    check_ipk_about(browser, bootstrap)
+    print('PASS: IPK About starts updates through RPC and offers a download fallback')
     backup = check_config_backup(browser, bootstrap)
     print('PASS: backup validates and restores through the LuCI draft')
     check_cross_subnet_backup(browser, bootstrap, backup)

@@ -1,4 +1,4 @@
-name: Build OpenWrt APK
+name: Build OpenWrt packages
 
 on:
   push:
@@ -170,9 +170,67 @@ jobs:
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/reliability.sh
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/ipv6-devices.sh
 
+  ipk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      IPK_OPENWRT_VERSION: 24.10.8
+      IPK_ROOTFS_SHA256: 4a6a274c8ea0a351e87bafc11c250820c2120fa70235fdd66db64303395686bb
+      IPK_BUILD_SHA256: 60714afe9b93fd0d3ecfd2fcef7839928b1a99e826ae30e2e3c0e24f1efde474
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare OpenWrt 24.10 test system and build tool
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y squashfs-tools dnsutils iproute2 iputils-ping nftables openssl
+          rootfs="openwrt-$IPK_OPENWRT_VERSION-x86-64-generic-squashfs-rootfs.img.gz"
+          tool="$RUNNER_TEMP/ipkg-build"
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/$rootfs" \
+            "https://downloads.openwrt.org/releases/$IPK_OPENWRT_VERSION/targets/x86/64/$rootfs"
+          curl --fail --silent --show-error --location --retry 3 --output "$tool" \
+            "https://raw.githubusercontent.com/openwrt/openwrt/v$IPK_OPENWRT_VERSION/scripts/ipkg-build"
+          printf '%s  %s\n' "$IPK_ROOTFS_SHA256" "$RUNNER_TEMP/$rootfs" "$IPK_BUILD_SHA256" "$tool" | sha256sum --check
+          chmod +x "$tool"
+          gzip -d "$RUNNER_TEMP/$rootfs"
+          sudo unsquashfs -no-progress -d "$RUNNER_TEMP/ipk-root" "$RUNNER_TEMP/${rootfs%.gz}"
+          sudo tar -czf "$RUNNER_TEMP/ipk-rootfs.tar.gz" -C "$RUNNER_TEMP/ipk-root" .
+
+      - name: Build the IPK and test installation, upgrade and removal
+        shell: bash
+        run: |
+          tool="$RUNNER_TEMP/ipkg-build"
+          epoch=$(git log -1 --format=%ct)
+          mkdir -p dist
+          sudo env SOURCE_DATE_EPOCH="$epoch" sh package/build.sh --ipk "$tool" 0.0.0-r0
+          previous="$RUNNER_TEMP/luci-app-xboxdownload-openwrt_0.0.0-r0_all.ipk"
+          mv "dist/${previous##*/}" "$previous"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            sudo env SOURCE_DATE_EPOCH="$epoch" sh package/build.sh --ipk "$tool" "${GITHUB_REF_NAME#v}"
+          else
+            sudo env SOURCE_DATE_EPOCH="$epoch" sh package/build.sh --ipk "$tool"
+          fi
+          rootfs="$RUNNER_TEMP/ipk-rootfs.tar.gz"
+          sudo env OPENWRT_ROOTFS="$rootfs" IPK_TOOL="$tool" sh tests/install-ipk.sh "$previous" dist/*.ipk
+          sudo env OPENWRT_ROOTFS="$rootfs" sh tests/reliability.sh
+          sudo env OPENWRT_ROOTFS="$rootfs" sh tests/ipv6-devices.sh
+          cd dist
+          sha256sum *.ipk > SHA256SUMS.ipk
+
+      - name: Upload IPK build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openwrt-ipk
+          path: |
+            dist/*.ipk
+            dist/SHA256SUMS.ipk
+          if-no-files-found: error
+
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [build, arm64, lint]
+    needs: [build, arm64, ipk, lint]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: release
@@ -189,6 +247,12 @@ jobs:
           name: openwrt-apk
           path: dist
 
+      - name: Download IPK build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: openwrt-ipk
+          path: dist
+
       - name: Install OpenWrt signing tool
         shell: bash
         run: |
@@ -202,7 +266,7 @@ jobs:
           printf '%s  %s\n' "$IMAGEBUILDER_SHA256" "$archive" | sha256sum --check
           tar --zstd -xf "$archive" -C "$RUNNER_TEMP"
 
-      - name: Sign and verify release APK
+      - name: Sign and verify release packages
         id: sign
         env:
           APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
@@ -214,8 +278,13 @@ jobs:
           packages=(luci-app-xboxdownload-openwrt-*.apk)
           test "${#packages[@]}" -eq 1
           package=${packages[0]}
+          version=${package#luci-app-xboxdownload-openwrt-}
+          version=${version%.apk}
+          ipk="luci-app-xboxdownload-openwrt_${version}_all.ipk"
+          sha256sum --check SHA256SUMS.ipk
+          test -f "$ipk"
           apk_tool="$RUNNER_TEMP/${IMAGEBUILDER_ARCHIVE%.tar.zst}/staging_dir/host/bin/apk"
-          sh ../package/sign-release.sh "$apk_tool" "$package"
+          sh ../package/sign-release.sh "$apk_tool" "$package" "$ipk"
           unset APK_SIGNING_KEY
           sha256sum "$package" > "$package.sha256"
           cp ../package/xboxdownload-openwrt-release.pem .
@@ -233,12 +302,22 @@ jobs:
           checksum="$package.sha256"
           public_key=xboxdownload-openwrt-release.pem
           sha256sum --check "$checksum"
+          sha256sum --check SHA256SUMS.ipk
+          version=${package#luci-app-xboxdownload-openwrt-}
+          version=${version%.apk}
+          ipk="luci-app-xboxdownload-openwrt_${version}_all.ipk"
+          test -f "$ipk"
+          ipk_checksum="$ipk.sha256"
+          sha256sum "$ipk" > "$ipk_checksum"
+          manifest=install-manifest.json
+          python3 ../package/release-manifest.py "$RELEASE_TAG" "$package" "$ipk" "$public_key" > "$manifest"
+          assets=("$package" "$checksum" "$public_key" "$ipk" "$ipk_checksum" "$ipk.sig" "$manifest")
           tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq '.sha')
           test "$tag_commit" = "$GITHUB_SHA"
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             remote=$(mktemp -d)
             trap 'rm -rf "$remote"' EXIT
-            for asset in "$package" "$checksum" "$public_key"; do
+            for asset in "${assets[@]}"; do
               if ! gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --output "$remote/$asset" ||
                  ! cmp -s -- "$asset" "$remote/$asset"; then
                 echo "::error::Published release $RELEASE_TAG differs from this build. Publish under a new version or revision tag."
@@ -247,7 +326,10 @@ jobs:
             done
           else
             install_guide="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/wiki/%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B#2-%E5%AE%89%E8%A3%85%E6%8F%92%E4%BB%B6"
-            gh release create "$RELEASE_TAG" "$package" "$checksum" "$public_key" \
+            notes=$(printf '%s\n\n%s\n%s\n' "[首次安装指南]($install_guide)" \
+              '建议优先使用新版 OpenWrt。安装脚本会识别 apk 或 opkg，验证对应安装包的签名，并安装所需依赖。' \
+              '已安装此签名版插件的用户，可在 LuCI「关于」页检查并安装更新。')
+            gh release create "$RELEASE_TAG" "${assets[@]}" \
               --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-              --notes "[首次安装指南]($install_guide)"
+              --notes "$notes"
           fi

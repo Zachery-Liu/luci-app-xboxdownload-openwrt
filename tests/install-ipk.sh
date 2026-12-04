@@ -1,0 +1,242 @@
+#!/bin/sh
+set -eu
+
+: "${OPENWRT_ROOTFS:?Set OPENWRT_ROOTFS to the OpenWrt 24.10 rootfs archive}"
+: "${IPK_TOOL:?Set IPK_TOOL to OpenWrt ipkg-build}"
+[ "${3:-}" = isolated ] || exec unshare -n sh "$0" "$1" "$2" isolated
+
+lab=$(mktemp -d)
+trap 'rm -rf "$lab"' EXIT
+root="$lab/root"
+name=luci-app-xboxdownload-openwrt
+key=xboxdownload-openwrt-release.pem
+asset=${2##*/}
+version=${asset#"${name}_"}
+version=${version%_all.ipk}
+mkdir "$root"
+tar -xzf "$OPENWRT_ROOTFS" -C "$root"
+mkdir -p "$root/dev" "$root/tmp/run" "$root/tmp/lock" "$root/tmp/feed"
+[ -c "$root/dev/null" ] || mknod "$root/dev/null" c 1 3
+[ -c "$root/dev/urandom" ] || mknod "$root/dev/urandom" c 1 9
+
+# Keep GitHub responses offline while using the real opkg installer and OpenSSL verifier.
+cat > "$root/bin/uclient-fetch" <<'FETCH'
+#!/bin/sh
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		-O|--output) output=$2; shift ;;
+		https://api.github.com/repos/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/latest)
+			if [ -f /tmp/github-api-403 ]; then
+				touch /tmp/github-api-requested
+				echo 'HTTP 403: API rate limit exceeded' >&2
+				exit 22
+			fi
+			exec cp /tmp/release.json "$output" ;;
+		https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/latest/download/install-manifest.json)
+			exec cp /tmp/install-manifest.json "$output" ;;
+		https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/download/*)
+			case "$1" in
+				*.pem) source=/tmp/xboxdownload-openwrt-release.pem ;;
+				*.ipk.sig) source=/tmp/remote.sig ;;
+				*.ipk) source=/tmp/remote.ipk ;;
+				*) exit 1 ;;
+			esac
+			exec cp "$source" "$output" ;;
+	esac
+	shift
+done
+exit 1
+FETCH
+chmod 0755 "$root/bin/uclient-fetch"
+
+fixture_control() {
+	mkdir -p "$lab/$1/CONTROL" "$lab/$1/usr/bin"
+	cat > "$lab/$1/CONTROL/control" <<CONTROL
+Package: $1
+Version: 999-r0
+Architecture: all
+Installed-Size: 0
+Description: Offline test dependency
+CONTROL
+}
+
+fixture_control curl
+cp "$root/bin/uclient-fetch" "$lab/curl/usr/bin/curl"
+fixture_control openssl-util
+# The isolated OpenWrt root uses musl. Bundle the runner's OpenSSL with its own loader.
+host_openssl=$(command -v openssl)
+runtime="$lab/openssl-util/usr/lib/test-openssl"
+mkdir -p "$runtime"
+cp "$host_openssl" "$runtime/openssl"
+ldd "$host_openssl" | awk '/=> \/[^ ]+/ { print $3 } /^[[:space:]]*\// { print $1 }' |
+	while read -r library; do cp -L "$library" "$runtime/"; done
+loader=$(basename "$(find "$runtime" -name 'ld-linux*.so.*' -print -quit)")
+cat > "$lab/openssl-util/usr/bin/openssl" <<OPENSSL
+#!/bin/sh
+exec /usr/lib/test-openssl/$loader --library-path /usr/lib/test-openssl /usr/lib/test-openssl/openssl "\$@"
+OPENSSL
+chmod 0755 "$lab/openssl-util/usr/bin/openssl"
+
+# A signed local feed lets real opkg update and resolve both dependencies offline.
+feed="$root/tmp/feed"
+for package in curl openssl-util; do "$IPK_TOOL" "$lab/$package" "$feed"; done
+for file in "$feed"/*.ipk; do
+	tar -xzOf "$file" ./control.tar.gz | tar -xzOf - ./control
+	printf 'Filename: %s\nSize: %s\nSHA256sum: %s\n\n' "${file##*/}" \
+		"$(wc -c < "$file")" "$(sha256sum < "$file" | cut -d ' ' -f 1)"
+done > "$feed/Packages"
+gzip -c "$feed/Packages" > "$feed/Packages.gz"
+chroot "$root" usign -G -p /tmp/feed.pub -s /tmp/feed.key
+chroot "$root" usign -S -m /tmp/feed/Packages -s /tmp/feed.key -x /tmp/feed/Packages.sig
+fingerprint=$(chroot "$root" usign -F -p /tmp/feed.pub)
+mkdir -p "$root/etc/opkg/keys"
+cp "$root/tmp/feed.pub" "$root/etc/opkg/keys/$fingerprint"
+for file in "$root"/etc/opkg/*.conf; do [ ! -f "$file" ] || : > "$file"; done
+printf 'src/gz xbox_test file:///tmp/feed\n' > "$root/etc/opkg/customfeeds.conf"
+
+# The bootstrap and installed updater use a test key in this isolated root.
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$lab/private.pem" 2>/dev/null
+openssl pkey -in "$lab/private.pem" -pubout -out "$root/tmp/$key"
+production_hash=$(sha256sum "package/$key" | cut -d ' ' -f 1)
+fixture_hash=$(sha256sum "$root/tmp/$key" | cut -d ' ' -f 1)
+sed "s/$production_hash/$fixture_hash/" install.sh > "$root/tmp/install.sh"
+
+release() {
+	local file=$1 selected=$2 target=$3 signature=${4:-signed} hash size ipk_data
+	cp "$file" "$root/tmp/remote.ipk"
+	openssl dgst -sha256 -sign "$lab/private.pem" -out "$root/tmp/remote.sig" "$file"
+	hash=$(sha256sum < "$file" | cut -d ' ' -f 1)
+	size=$(wc -c < "$file")
+	ipk_data=
+	if [ "$signature" != none ]; then
+		ipk_data=$(printf ',{"name":"%s","state":"uploaded","size":%s,"digest":"sha256:%s"}' "$selected" "$size" "$hash")
+	fi
+	if [ "$signature" = signed ]; then
+		ipk_data="$ipk_data$(printf ',{"name":"%s.sig","state":"uploaded"}' "$selected")"
+	fi
+	printf '{"tag_name":"v%s","draft":false,"prerelease":false,"body":"Release notes","assets":[{"name":"%s-%s.apk","state":"uploaded"},{"name":"%s","state":"uploaded"}%s]}\n' \
+		"$target" "$name" "$target" "$key" "$ipk_data" > "$root/tmp/release.json"
+}
+
+rpc() {
+	chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call "$1"
+}
+
+field() {
+	chroot "$root" jsonfilter -s "$reply" -e "@.$1"
+}
+
+wait_phase() {
+	local expected=$1
+	for _attempt in $(seq 1 50); do
+		reply=$(rpc update_status </dev/null)
+		[ "$(field phase)" = "$expected" ] && return
+		sleep 0.2
+	done
+	printf 'Expected %s, got %s\n' "$expected" "$reply" >&2
+	return 1
+}
+
+release "$1" "${name}_0.0.0-r0_all.ipk" 0.0.0-r0
+fixture_apk="$lab/$name-0.0.0-r0.apk"
+fixture_ipk="$lab/${name}_0.0.0-r0_all.ipk"
+printf '%s\n' 'Other package format' > "$fixture_apk"
+cp "$1" "$fixture_ipk"
+cp "$root/tmp/remote.sig" "$fixture_ipk.sig"
+python3 package/release-manifest.py v0.0.0-r0 "$fixture_apk" "$fixture_ipk" "$root/tmp/$key" > "$root/tmp/install-manifest.json"
+touch "$root/tmp/github-api-403"
+if chroot "$root" /bin/uclient-fetch -O /tmp/api.json \
+	https://api.github.com/repos/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/latest > "$lab/api.log" 2>&1; then
+	echo 'The API fixture did not return HTTP 403' >&2
+	exit 1
+fi
+grep -Fq 'HTTP 403' "$lab/api.log"
+rm "$root/tmp/github-api-requested"
+cp "$root/tmp/remote.sig" "$lab/valid.sig"
+printf '%s\n' invalid > "$root/tmp/remote.sig"
+if chroot "$root" sh /tmp/install.sh > "$lab/bootstrap.log" 2>&1; then
+	echo 'Bootstrap accepted an invalid IPK signature' >&2
+	exit 1
+fi
+grep -Fq 'IPK 签名验证失败' "$lab/bootstrap.log" || { cat "$lab/bootstrap.log"; exit 1; }
+test ! -e "$root/usr/libexec/rpcd/xboxdownload_openwrt"
+test ! -e "$root/usr/bin/curl"
+
+cp "$lab/valid.sig" "$root/tmp/remote.sig"
+chroot "$root" sh /tmp/install.sh > "$lab/bootstrap.log" 2>&1 || { cat "$lab/bootstrap.log"; exit 1; }
+grep -Fq '安装完成  0.0.0-r0' "$lab/bootstrap.log"
+grep -Fq '已读取 Release 安装清单' "$lab/bootstrap.log"
+test ! -e "$root/tmp/github-api-requested"
+rm "$root/tmp/github-api-403"
+echo 'PASS: signed IPK first install uses the fixed Release manifest when the GitHub API returns HTTP 403'
+test -x "$root/usr/bin/curl"
+test -x "$root/usr/bin/openssl"
+test ! -e "$root/etc/apk/keys/$key"
+[ "$(stat -c '%u:%g %a' "$root/etc/config/xboxdownload_openwrt")" = '0:0 644' ]
+grep -Eq '^[1-9][0-9]+$' "$root/etc/xboxdownload_openwrt/installed-at"
+[ -L "$root/etc/rc.d/S95xboxdownload_openwrt" ]
+cp "$root/tmp/$key" "$root/usr/share/xboxdownload_openwrt/release-keys/$key"
+chroot "$root" uci set xboxdownload_openwrt.main.log_mode=all
+chroot "$root" uci commit xboxdownload_openwrt
+
+python3 - "$root" "$name" <<'PY'
+import fcntl
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+root, name = sys.argv[1:]
+with (Path(root) / "tmp/lock/opkg.lock").open("a") as lock:
+    fcntl.lockf(lock, fcntl.LOCK_EX)
+    opkg = subprocess.run(["chroot", root, "opkg", "status", name], capture_output=True, timeout=3)
+    assert opkg.returncode != 0, opkg.stdout
+    command = ["chroot", root, "/usr/libexec/rpcd/xboxdownload_openwrt", "call", "update_status"]
+    status = json.loads(subprocess.check_output(command, stdin=subprocess.DEVNULL, timeout=3))
+    assert status["current"] == "0.0.0-r0", status
+PY
+echo 'PASS: IPK update status can be read while opkg holds its database lock'
+
+release "$2" "$asset" "$version" unsigned
+reply=$(rpc update_check </dev/null)
+[ "$(field error)" = no_ipk_signature ]
+release "$2" "$asset" "$version"
+reply=$(rpc update_check </dev/null)
+[ "$(field current)" = 0.0.0-r0 ]
+[ "$(field package_format)" = ipk ]
+[ "$(field available)" = true ]
+[ "$(field latest)" = "$version" ]
+[ "$(field asset)" = "$asset" ]
+cp "$root/tmp/remote.sig" "$lab/valid.sig"
+printf '%s\n' invalid > "$root/tmp/remote.sig"
+reply=$(printf '{"version":"%s"}\n' "$version" | rpc update_start)
+[ -z "$(field error)" ]
+wait_phase failed
+[ "$(field error)" = signature ]
+[ "$(field current)" = 0.0.0-r0 ]
+
+cp "$lab/valid.sig" "$root/tmp/remote.sig"
+reply=$(printf '{"version":"%s"}\n' "$version" | rpc update_start)
+[ -z "$(field error)" ]
+wait_phase 'done'
+[ "$(field current)" = "$version" ]
+[ "$(chroot "$root" uci get xboxdownload_openwrt.main.log_mode)" = all ]
+test -s "$root/etc/xboxdownload_openwrt/installed-at"
+test -s "$root/etc/xboxdownload_openwrt/checked-at"
+reply=$(rpc update_check </dev/null)
+[ "$(field available)" = false ]
+release "$2" "$asset" "$version" none
+reply=$(rpc update_check </dev/null)
+[ "$(field error)" = no_ipk ]
+
+chroot "$root" nft add table ip xboxdownload_openwrt
+chroot "$root" nft add table inet xboxdownload_openwrt_ipv6
+chroot "$root" opkg remove "$name"
+test ! -e "$root/usr/libexec/rpcd/xboxdownload_openwrt"
+test ! -e "$root/etc/xboxdownload_openwrt/installed-at"
+rules=$(chroot "$root" nft list tables)
+if printf '%s\n' "$rules" | grep -Fq xboxdownload_openwrt; then
+	echo 'IPK removal left Xbox Download firewall rules behind' >&2
+	exit 1
+fi
+echo 'PASS: OpenWrt 24.10 verifies first install and upgrade, installs dependencies, preserves settings, and removes firewall rules'

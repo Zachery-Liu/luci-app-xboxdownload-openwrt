@@ -100,7 +100,15 @@ done
 [ "$1" = "$output" ] || exit 1
 case "$2" in
 	https://api.github.com/repos/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/latest)
+		if [ -f /tmp/github-api-403 ]; then
+			touch /tmp/github-api-requested
+			echo 'HTTP 403: API rate limit exceeded' >&2
+			exit 22
+		fi
 		cp /tmp/release.json "$output" ;;
+	https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/latest/download/install-manifest.json)
+		[ -f /tmp/install-manifest.json ] || exit 22
+		cp /tmp/install-manifest.json "$output" ;;
 	https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/download/v999.0.0/luci-app-xboxdownload-openwrt-999.0.0-r0.apk)
 		cp /tmp/remote.apk "$output" ;;
 	https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/download/v999.0.0/xboxdownload-openwrt-release.pem)
@@ -120,7 +128,7 @@ rpc() {
 release() {
 	cp "$1" "$root/tmp/remote.apk"
 	size=$(wc -c < "$1")
-	printf '{"tag_name":"v999.0.0","body":"## 更新内容\\n- 修复示例","draft":false,"prerelease":false,"assets":[{"name":"%s","size":%s,"digest":"sha256:%s","state":"uploaded"},{"name":"xboxdownload-openwrt-release.pem","state":"uploaded"}]}\n' \
+	printf '{"tag_name":"v999.0.0","body":"## 更新内容\\n- 修复示例","draft":false,"prerelease":false,"assets":[{"name":"%s","size":%s,"digest":"sha256:%s","state":"uploaded"},{"name":"luci-app-xboxdownload-openwrt_999.0.0-r0_all.ipk","state":"uploaded"},{"name":"xboxdownload-openwrt-release.pem","state":"uploaded"}]}\n' \
 		"$filename" "$size" "$2" > "$root/tmp/release.json"
 }
 
@@ -194,6 +202,13 @@ printf '%s\n' "$objects" | grep -Fxq session
 [ ! -e "$root/usr/libexec/rpcd/xboxdownload_openwrt" ]
 echo 'PASS: uninstall clears the RPC registration when reload does not take effect'
 
+# Simulate a 24.10 sysupgrade backup restored onto 25.12 without the old IPK files.
+cp package/root/etc/config/xboxdownload_openwrt "$root/etc/config/"
+chroot "$root" uci set xboxdownload_openwrt.main.log_mode=all
+chroot "$root" uci set xboxdownload_openwrt.main.main_ip=93.184.216.70
+chroot "$root" uci commit xboxdownload_openwrt
+test ! -e "$root/usr/lib/opkg/status"
+
 # Exercise fresh installation through the stock download tool entry point.
 for file in "$root"/etc/apk/repositories.d/*.list "$root/etc/apk/repositories"; do
 	[ ! -f "$file" ] || : > "$file"
@@ -221,9 +236,27 @@ fi
 grep -Fq 'APK 签名验证失败' "$lab/install.log"
 [ ! -e "$trusted_key" ]
 release "$lab/$filename" "$(sha256sum "$lab/$filename" | cut -d ' ' -f1)"
+fixture_ipk="$lab/${name}_${version}_all.ipk"
+printf '%s\n' 'Other package format' > "$fixture_ipk"
+openssl dgst -sha256 -sign "$lab/key.pem" -out "$fixture_ipk.sig" "$fixture_ipk"
+python3 package/release-manifest.py v999.0.0 "$lab/$filename" "$fixture_ipk" "$fixture_key" > "$root/tmp/install-manifest.json"
+touch "$root/tmp/github-api-403"
+if chroot "$root" /bin/uclient-fetch -O /tmp/api.json \
+	https://api.github.com/repos/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/latest > "$lab/api.log" 2>&1; then
+	echo 'The API fixture did not return HTTP 403' >&2
+	exit 1
+fi
+grep -Fq 'HTTP 403' "$lab/api.log"
+rm "$root/tmp/github-api-requested"
 chroot "$root" sh /tmp/install.sh > "$lab/install.log"
+grep -Fq '已读取 Release 安装清单' "$lab/install.log"
+test ! -e "$root/tmp/github-api-requested"
 grep -Fxq '  [通过] 下载工具 uclient-fetch' "$lab/install.log"
 grep -Fxq "安装完成  $version" "$lab/install.log"
+[ "$(chroot "$root" uci get xboxdownload_openwrt.main.log_mode)" = all ]
+[ "$(chroot "$root" uci get xboxdownload_openwrt.main.main_ip)" = 93.184.216.70 ]
+echo 'PASS: first installation on 25.12 selects APK and preserves the restored 24.10 configuration'
+echo 'PASS: signed APK first install uses the fixed Release manifest when the GitHub API returns HTTP 403'
 cp "$root/bin/uclient-fetch" "$root/usr/bin/curl"
 touch "$root/tmp/key-source-unavailable"
 chroot "$root" sh /tmp/install.sh > "$lab/install.log"

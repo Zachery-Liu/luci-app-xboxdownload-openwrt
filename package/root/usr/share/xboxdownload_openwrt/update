@@ -8,6 +8,8 @@ repo=Zachery-Liu/$name
 state="$RUNDIR/update.state"
 update_log="$RUNDIR/update.log"
 keys_dir="$DATA/release-keys"
+package_format=apk
+[ "$(cat "$DATA/package-format" 2>/dev/null)" != ipk ] || package_format=ipk
 max_bytes=2097152
 umask 077
 
@@ -17,7 +19,28 @@ valid_version() {
 }
 
 installed_version() {
-	LC_ALL=C apk query --from installed --fields version "$name" 2>/dev/null | sed -n 's/^Version: //p'
+	if [ "$package_format" = ipk ]; then
+		# Status polling must not take the opkg lock while an update is running.
+		LC_ALL=C awk -v name="$name" '
+			/^Package: / { selected=$2 == name; version="" }
+			selected && /^Version: / { version=$2 }
+			selected && /^Status: .* installed$/ { print version; exit }
+		' /usr/lib/opkg/status 2>/dev/null
+	else
+		LC_ALL=C apk query --from installed --fields version "$name" 2>/dev/null | sed -n 's/^Version: //p'
+	fi
+}
+
+compare_versions() {
+	if [ "$package_format" = ipk ]; then
+		if opkg compare-versions "$1" '<<' "$2"; then
+			printf '<\n'
+		else
+			[ "$?" = 1 ] && printf '=\n'
+		fi
+	else
+		apk version -t "$1" "$2"
+	fi
 }
 
 download() {
@@ -27,7 +50,7 @@ download() {
 }
 
 find_release() {
-	local entries key filename size digest status prerelease draft
+	local entries key filename version size digest status prerelease draft
 	check_error=metadata
 	tag=
 	notes=
@@ -45,9 +68,11 @@ find_release() {
 		json_get_var status state
 		json_get_vars size digest
 		json_select ..
-		case "$filename" in "$name"-*.apk) ;; *) continue ;; esac
-		version=${filename#"$name"-}
-		version=${version%.apk}
+		case "$package_format:$filename" in
+			apk:"$name"-*.apk) version=${filename#"$name"-}; version=${version%.apk} ;;
+			ipk:"${name}_"*_all.ipk) version=${filename#"${name}_"}; version=${version%_all.ipk} ;;
+			*) continue ;;
+		esac
 		valid_version "$version" || continue
 		[ "$tag" = "v${version%-r*}" ] || [ "$tag" = "v$version" ] || continue
 		[ -z "$latest" ] && [ "$status" = uploaded ] || return 1
@@ -55,10 +80,19 @@ find_release() {
 		[ "${#size}" -le 7 ] && [ "$size" -gt 0 ] && [ "$size" -le "$max_bytes" ] || return 1
 		printf '%s\n' "$digest" | LC_ALL=C grep -Eq '^sha256:[0-9a-f]{64}$' || return 1
 		latest=$version
+		asset=$filename
 		expected_size=$size
 		checksum=${digest#sha256:}
 	done
-	[ -n "$latest" ] || return 1
+	if [ -z "$latest" ]; then
+		[ "$package_format" != ipk ] || check_error=no_ipk
+		return 1
+	fi
+	if [ "$package_format" = ipk ] &&
+		! jsonfilter -i "$1" -e '@.assets[@.state="uploaded"].name' | grep -Fxq "$asset.sig"; then
+		check_error=no_ipk_signature
+		return 1
+	fi
 	check_error=
 }
 
@@ -72,6 +106,7 @@ reply() {
 	json_init
 	json_add_string error "$1"
 	json_add_string current "$current"
+	json_add_string package_format "$package_format"
 	[ -z "$checked_at" ] || json_add_string checked_at "$checked_at"
 	json_dump
 }
@@ -85,10 +120,12 @@ check() (
 	record_update_time checked-at || logger -t xboxdownload_openwrt 'Could not record update check time'
 	checked_at=$(cat "$UPDATE_HISTORY/checked-at" 2>/dev/null)
 	[ -z "$error" ] || { reply "$error"; return; }
-	comparison=$(apk version -t "$current" "$latest" 2>/dev/null)
+	comparison=$(compare_versions "$current" "$latest" 2>/dev/null)
 	case "$comparison" in '<') available=1 ;; '='|'>') available=0 ;; *) reply version; return ;; esac
 	json_init
 	json_add_string current "$current"
+	json_add_string package_format "$package_format"
+	json_add_string asset "$asset"
 	json_add_string latest "$latest"
 	json_add_string tag "$tag"
 	json_add_string checked_at "$checked_at"
@@ -103,7 +140,7 @@ publish_state() {
 		checking) detail="读取 GitHub 发布信息，目标版本 $target" ;;
 		downloading) detail="下载 $filename" ;;
 		verifying) detail='检查安装包的 SHA-256、发布签名和包版本' ;;
-		installing) detail='运行 APK 安装程序' ;;
+		installing) detail="运行 ${package_format} 安装程序" ;;
 		done) detail="已成功更新到 $target" ;;
 		failed) detail="更新失败 ($2)" ;;
 	esac
@@ -124,6 +161,7 @@ status() (
 	esac
 	json_init
 	json_add_string current "$(installed_version)"
+	json_add_string package_format "$package_format"
 	json_add_string installed_at "$(cat "$UPDATE_HISTORY/installed-at" 2>/dev/null)"
 	json_add_string checked_at "$(cat "$UPDATE_HISTORY/checked-at" 2>/dev/null)"
 	json_add_string phase "$phase"
@@ -150,37 +188,62 @@ worker() (
 	lookup "$work/release.json" 2>> "$update_log" || { publish_state failed "$check_error"; return; }
 	current=$(installed_version)
 	if [ "$latest" != "$target" ] || ! valid_version "$current" ||
-		[ "$(apk version -t "$current" "$target" 2>/dev/null)" != '<' ]; then
+		[ "$(compare_versions "$current" "$target" 2>/dev/null)" != '<' ]; then
 		publish_state failed changed
 		return
 	fi
-	filename="$name-$target.apk"
+	filename=$asset
 	artifact="$work/$filename"
+	base="https://github.com/$repo/releases/download/$tag"
 	publish_state downloading || return
-	download 45 "$expected_size" "$artifact" "https://github.com/$repo/releases/download/$tag/$filename" 2>> "$update_log" ||
+	download 45 "$expected_size" "$artifact" "$base/$filename" 2>> "$update_log" ||
 		{ publish_state failed download; return; }
+	if [ "$package_format" = ipk ]; then
+		download 15 4096 "$work/ipk.sig" "$base/$filename.sig" 2>> "$update_log" ||
+			{ publish_state failed download; return; }
+	fi
 	publish_state verifying || return
 	hash=$(sha256sum < "$artifact") || { publish_state failed integrity; return; }
 	if [ "$(wc -c < "$artifact")" -ne "$expected_size" ] || [ "${hash%% *}" != "$checksum" ]; then
 		publish_state failed integrity
 		return
 	fi
-	apk --keys-dir "$keys_dir" verify "$artifact" >> "$update_log" 2>&1 ||
-		{ publish_state failed signature; return; }
-	info=$(LC_ALL=C apk --keys-dir "$keys_dir" adbdump "$artifact" 2>> "$update_log") ||
-		{ publish_state failed metadata; return; }
-	fields=$(printf '%s\n' "$info" | awk '
-		/^info:$/ { inside=1; next }
-		/^[^ ]/ { inside=0 }
-		inside && /^  name: / { name=$2 }
-		inside && /^  version: / { version=$2 }
-		inside && /^  arch: / { arch=$2 }
-		END { print name, version, arch }
-	')
-	[ "$fields" = "$name $target noarch" ] || { publish_state failed metadata; return; }
+	if [ "$package_format" = ipk ]; then
+		openssl dgst -sha256 -verify "$keys_dir/xboxdownload-openwrt-release.pem" \
+			-signature "$work/ipk.sig" "$artifact" >> "$update_log" 2>&1 ||
+			{ publish_state failed signature; return; }
+		info=$(tar -xzOf "$artifact" ./control.tar.gz | tar -xzOf - ./control) ||
+			{ publish_state failed metadata; return; }
+		fields=$(printf '%s\n' "$info" | awk '
+			/^Package: / { name=$2 }
+			/^Version: / { version=$2 }
+			/^Architecture: / { arch=$2 }
+			END { print name, version, arch }
+		')
+		[ "$fields" = "$name $target all" ] || { publish_state failed metadata; return; }
+	else
+		apk --keys-dir "$keys_dir" verify "$artifact" >> "$update_log" 2>&1 ||
+			{ publish_state failed signature; return; }
+		info=$(LC_ALL=C apk --keys-dir "$keys_dir" adbdump "$artifact" 2>> "$update_log") ||
+			{ publish_state failed metadata; return; }
+		fields=$(printf '%s\n' "$info" | awk '
+			/^info:$/ { inside=1; next }
+			/^[^ ]/ { inside=0 }
+			inside && /^  name: / { name=$2 }
+			inside && /^  version: / { version=$2 }
+			inside && /^  arch: / { arch=$2 }
+			END { print name, version, arch }
+		')
+		[ "$fields" = "$name $target noarch" ] || { publish_state failed metadata; return; }
+	fi
 	publish_state installing || return
-	apk --keys-dir "$keys_dir" --repositories-file /dev/null --no-network --wait 5 add "$artifact" >> "$update_log" 2>&1 ||
-		{ publish_state failed install; return; }
+	if [ "$package_format" = ipk ]; then
+		opkg update >> "$update_log" 2>&1 || { publish_state failed feeds; return; }
+		opkg install "$artifact" >> "$update_log" 2>&1 || { publish_state failed install; return; }
+	else
+		apk --keys-dir "$keys_dir" --repositories-file /dev/null --no-network --wait 5 add "$artifact" >> "$update_log" 2>&1 ||
+			{ publish_state failed install; return; }
+	fi
 	[ "$(installed_version)" = "$target" ] || { publish_state failed install; return; }
 	if [ "$(uci -q get xboxdownload_openwrt.main.enabled)" = 1 ] &&
 		! configured_service_ready; then
