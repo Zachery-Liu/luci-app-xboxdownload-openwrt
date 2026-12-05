@@ -10,7 +10,7 @@ function button(label, style) {
 	return E('button', { type: 'button', class: 'cbi-button cbi-button-' + style }, [label]);
 }
 
-function readBackup(text, keys) {
+function readBackup(text, keys, defaults) {
 	let data;
 	try {
 		data = JSON.parse(text);
@@ -20,10 +20,11 @@ function readBackup(text, keys) {
 	if (data?.format !== format || data.version !== version)
 		throw new Error('配置备份的格式或版本不受支持。');
 	const settings = data.settings;
+	const legacyDefaults = { paused_devices: '', dns_port: defaults.dns_port, http_port: defaults.http_port };
 	if (!settings || Object.keys(settings).some(key => !keys.includes(key)) ||
-	    !keys.every(key => typeof settings[key] === 'string' || key === 'paused_devices' && !Object.hasOwn(settings, key)))
+	    !keys.every(key => typeof settings[key] === 'string' || Object.hasOwn(legacyDefaults, key) && !Object.hasOwn(settings, key)))
 		throw new Error('配置备份的字段不完整或有误。');
-	return { paused_devices: '', ...settings };
+	return { ...legacyDefaults, ...settings };
 }
 
 function download(settings) {
@@ -113,7 +114,7 @@ return baseclass.extend({
 				if (!file) return;
 				try {
 					if (file.size > maxBytes) throw new Error('配置备份超过 16 KiB。');
-					const candidate = readBackup(await file.text(), keys);
+				const candidate = readBackup(await file.text(), keys, defaults);
 					const { code, message } = await validate(candidate);
 					if (!active(request)) return;
 					if (code === 'client_subnet') {
@@ -176,17 +177,14 @@ return baseclass.extend({
 				ui.addNotification(null, E('p', {}, '已载入配置草稿。请核对后选择「保存并应用」。'), 'info');
 			});
 			ui.showModal('导入配置', [
-				E('p', {}, '载入会替换当前页面的插件配置草稿，应用前请核对设备和线路。'),
+				E('p', {}, '载入会替换当前页面的插件配置草稿，应用前请核对设备和设置。'),
 				fileInput, status, preview,
 				E('div', { class: 'right xb-backup-actions' }, [cancel, rematch, confirm])
 			], 'cbi-modal', 'xb-backup-modal').setAttribute('aria-label', '导入配置');
 		});
-		return E('section', { class: 'cbi-section xb-backup' }, [
-			E('h3', {}, '配置备份'),
-			E('div', { class: 'xb-backup-body' }, [
-				E('p', {}, '备份已应用的设备、线路、IPv6 和日志设置。'),
-				E('div', { class: 'xb-row' }, [save, load])
-			])
+		return E('div', {}, [
+			E('p', {}, '导出路由器上已应用的配置。导入的配置会先载入草稿。'),
+			E('div', { class: 'xb-row' }, [save, load])
 		]);
 	}
 });

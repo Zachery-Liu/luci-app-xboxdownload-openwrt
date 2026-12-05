@@ -454,7 +454,9 @@ rpc status </dev/null | python3 -c '
 import json, sys
 status = json.load(sys.stdin)
 assert status["stats"]["http_redirects"] == 1, status["stats"]
-assert "Service started in redirect mode" in status["service_log"], status["service_log"]
+summary = next(line for line in status["service_log"].splitlines() if "Service started in redirect mode" in line)
+assert "DNS 15353 TCP/UDP, HTTP 302 18080 TCP" in summary, summary
+assert "device DNS 192.0.2.2 -> 15354 TCP/UDP" in summary, summary
 rows = [row.split("\t", 3)[1:] for row in status["log"].splitlines()]
 queries = {(kind, addr.split("%", 1)[0], detail) for kind, addr, detail in rows if kind.startswith("DNS ")}
 assert ("DNS A", "192.0.2.2", "assets1.xboxlive.com") in queries, rows
@@ -490,6 +492,7 @@ for attempt in $(seq 1 100); do
 done
 [ "$(cat "$run/upstream-state")" = dns_unavailable ]
 [ ! -e "$run/ready" ]
+chroot "$root" logread -e 'xboxdownload_openwrt: ' | grep -Fq 'Default DNS check failed on port 15353 (IPv6 TCP)'
 expect 93.184.216.50 "$xbox" @192.0.2.1 assets1.xboxlive.com A
 expect 93.184.216.50 "$xbox" @fd10::1 assets1.xboxlive.com A +tcp
 nsenter -t "$blocked" -n ping -6 -c 1 -W 2 2001:db8:2::2 >/dev/null
@@ -508,6 +511,30 @@ done
 expect 192.0.0.8 "$xbox" @192.0.2.1 assets1.xboxlive.com A
 expect 192.0.0.8 "$xbox" @fd10::1 assets1.xboxlive.com A +tcp
 echo 'PASS: a runtime IPv6 TCP probe failure pauses interception until local DNS recovers'
+
+chroot "$root" nft -f - <<'EOF'
+table inet dns_probe_fault {
+	chain output {
+		type filter hook output priority 0; policy accept;
+		ip daddr 192.0.2.1 tcp dport 15354 drop
+	}
+}
+EOF
+for attempt in $(seq 1 100); do
+	[ "$(cat "$run/upstream-state")" != dns_unavailable ] || break
+	sleep 0.2
+done
+[ "$(cat "$run/upstream-state")" = dns_unavailable ]
+sleep 3
+diagnostic='Device DNS for 192.0.2.2 on port 15354: local IPv4 TCP probe failed'
+[ "$(chroot "$root" logread -e 'xboxdownload_openwrt: ' | grep -Fc "$diagnostic")" -eq 1 ]
+chroot "$root" nft delete table inet dns_probe_fault
+for attempt in $(seq 1 100); do
+	[ ! -s "$run/ready" ] || break
+	sleep 0.2
+done
+[ "$(cat "$run/ready")" = dual-stack-test ]
+echo 'PASS: device DNS logs identify the failing TCP probe without repeating it during bypass'
 
 expect '' "$xbox" @192.0.2.1 dlassets.xboxlive.com A
 printf '%s\n' '93.184.216.51 dlassets.xboxlive.com' '2001:db8:4::51 dlassets.xboxlive.com' > "$root/tmp/recovered-cdn-hosts"
@@ -659,5 +686,10 @@ done
 [ "$(cat "$run/stat-dns")" = "$dns_expected" ]
 echo 'PASS: DNS totals include TCP and UDP with detailed logging off, excluding paused clients and probes'
 echo 'PASS: a paused device bypasses IPv4 DNS and HTTP interception and IPv6 policies while the other devices remain accelerated'
-kill "$supervisor"
-wait "$supervisor"
+kill "$(cat "$run/dnsmasq.pid")"
+if wait "$supervisor"; then
+	echo 'Supervisor unexpectedly succeeded after the DNS listener exited' >&2
+	exit 1
+fi
+chroot "$root" logread -e 'xboxdownload_openwrt: ' | grep -Eq 'Listener process exited \(status [0-9]+\): default DNS on port 15353'
+echo 'PASS: an exited listener reports the process status and actual port'

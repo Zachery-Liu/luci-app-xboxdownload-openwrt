@@ -531,6 +531,12 @@ return baseclass.extend({
 				return Array.from(entries.keys()).filter(ip => ipNumber(ip) != null)
 					.map(ip => ({ ip, device: discovered.get(ip), paused: entries.get(ip).paused }));
 			},
+			discoveredName: function(ip) {
+				const device = discovered.get(ip);
+				const mac = profiles(state.ipv6_devices).get(ip)?.mac;
+				if (!device || device.ambiguous || (mac && mac !== device.mac) || device.name === '未命名设备') return '';
+				return device.name;
+			},
 			addressChanges: function() {
 				return Array.from(entries).flatMap(([ip, profile]) => {
 					const matches = movedAddresses(ip, profile.mac);

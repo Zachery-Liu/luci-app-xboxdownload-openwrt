@@ -25,12 +25,16 @@ const validateBackup = rpc.declare({
 	object: 'xboxdownload_openwrt', method: 'validate_backup', params: ['settings'], reject: true
 });
 const clearLogs = rpc.declare({ object: 'xboxdownload_openwrt', method: 'clear_logs', reject: true });
+const exportDiagnosticLog = rpc.declare({
+	object: 'xboxdownload_openwrt', method: 'export_diagnostic_log', params: ['scope'], reject: true
+});
 const extraKeys = ['upstream', 'probe_domain', 'global_ip', 'app_ip', 'ps_ip', 'ns_ip', 'ea_ip', 'battle_ip',
-	'mode', 'filter_aaaa', 'log_mode', 'log_path', 'ipv6_devices', 'device_routes', 'paused_devices'];
+	'mode', 'filter_aaaa', 'dns_port', 'http_port', 'log_mode', 'log_path', 'ipv6_devices', 'device_routes', 'paused_devices'];
 const pendingKey = 'xboxdownload-openwrt.pending-settings';
 const serviceLogLimitKey = 'xboxdownload-openwrt.service-log-limit';
 const viewPath = 'admin/services/xboxdownload_openwrt';
-const settingDefaults = { mode: 'redirect', filter_aaaa: '0', log_mode: 'http', log_path: '0' };
+const settingDefaults = { mode: 'redirect', filter_aaaa: '0', dns_port: '15353', http_port: '18080', log_mode: 'http', log_path: '0' };
+const modeLabels = { redirect: 'DNS + HTTP 302', dns: '仅 DNS 选点' };
 const dnsPauseNotices = {
 	unavailable: '上游 DNS 探测失败，已撤下加速接管。设备使用系统 DNS，探测恢复后自动继续。',
 	dns_unavailable: '本地 DNS 服务探测失败，已撤下加速接管。设备使用系统 DNS，探测恢复后自动继续。'
@@ -47,6 +51,9 @@ const errors = {
 	cdn_family: 'Xbox cn1、cn2 线路请填写公网 IPv4 节点。',
 	upstream: '上游 DNS 必须是有效 IP 地址。',
 	probe_domain: '请输入有效的探测域名，例如 dns.example.com。',
+	dns_port: 'DNS 起始端口必须是 1024–65535 的整数。',
+	http_port: 'HTTP 302 监听端口必须是 1024–65535 的整数。',
+	listener_ports: 'DNS 起始端口和 HTTP 302 监听端口必须不同。',
 	ipv6: '已配置 IPv6 CDN 节点，请先关闭 AAAA 过滤。',
 	ipv6_device: '请检查加速设备的 IPv4 与 IPv6 策略。接管 DNS 或关闭公网 IPv6 时，需要填写设备的 MAC 地址。',
 	ipv6_mac_duplicate: '同一个 MAC 地址只能配置一次 IPv6 策略，请检查加速设备列表。',
@@ -58,6 +65,7 @@ const errors = {
 	lan: '路由器的 lan 接口没有可用的 IPv4 地址。',
 	lan_ipv6: 'LAN 暂无可用的 IPv6 链路本地地址，已恢复原设置。',
 	dns_upstream: '无法验证普通域名的 DNS 转发，已恢复原设置。',
+	dns_profile: '独立 DNS 探测失败，已恢复原设置。请查看「插件日志」。',
 	http_redirect: 'HTTP 302 跳转检查失败，已恢复原设置。',
 	start: '服务启动失败，已恢复原设置。请查看系统日志。',
 	stop: '无法确认服务已停止，已恢复原设置。',
@@ -73,10 +81,9 @@ const serviceErrors = {
 	'Invalid settings: client_subnet': errors.client_subnet,
 	'Invalid settings: cdn': errors.cdn,
 	'LAN IPv6 unavailable': 'LAN 暂无可用的 IPv6 链路本地地址。',
-	'Could not start or verify DNS on port 15353': '无法验证 DNS 监听（15353），设备继续使用系统 DNS。',
 	'Could not set DNS upstream': '无法加载 DNS 上游配置，设备使用系统 DNS。',
 	'Could not forward ordinary DNS queries': '无法验证普通域名的 DNS 转发，加速启动失败，设备使用系统 DNS。',
-	'Could not start or verify HTTP on port 18080': '无法验证 HTTP 监听（18080），设备继续使用系统 DNS。',
+	'Could not verify device DNS profiles': '独立 DNS 探测失败，请查看「插件日志」。',
 	'Could not verify HTTP 302 redirects': 'HTTP 302 跳转检查失败，已撤下加速接管规则。',
 	'Could not remove interception rules': '无法撤下接管规则，请查看系统日志。',
 	'Could not restore previous settings or service': '无法恢复旧设置或服务，已撤下接管规则。',
@@ -85,6 +92,15 @@ const serviceErrors = {
 	'Supervisor exited unexpectedly; system DNS restored': '监督进程异常退出，已撤下接管规则。',
 	'Could not activate nftables rules': '无法启用转发规则，设备继续使用系统 DNS。'
 };
+
+function listenerError(message) {
+	const inUse = /^(DNS|HTTP) listener port (\d+) is in use$/.exec(message);
+	if (inUse) return `${inUse[1]} 监听端口 ${inUse[2]} 已被占用。`;
+	const failed = /^Could not start or verify (DNS|HTTP) on port (\d+)$/.exec(message);
+	if (failed) return `无法验证 ${failed[1]} 监听（${failed[2]}）。`;
+	if (message === 'No free device DNS listener port') return 'DNS 起始端口之后没有足够的空闲端口。';
+	return '';
+}
 
 function notify(message, style = 'error') {
 	ui.addNotification(null, E('p', {}, [message]), style);
@@ -161,7 +177,7 @@ return view.extend({
 	load: async function() {
 		const cached = session.getLocalData('menu');
 		const oldEntry = cached?.children?.admin?.children?.services?.children?.xboxdownload_openwrt;
-		if (oldEntry?.action?.type === 'view' || (oldEntry?.children && !oldEntry.children.about)) {
+		if (oldEntry?.action?.type === 'view' || (oldEntry?.children && !oldEntry.children.settings)) {
 			ui.menu.flushCache();
 			if (session.getLocalData('menu') == null) location.reload();
 		}
@@ -199,7 +215,11 @@ return view.extend({
 			app_ip: '微软商店 / Xbox 应用 IP', ps_ip: 'PlayStation 下载 IP', ns_ip: 'Nintendo Switch 下载 IP',
 			ea_ip: 'EA 下载 IP', battle_ip: '战网国际服下载 IP'
 		};
-		const downloads = settingsSection('downloads', 'Xbox 下载线路', initial);
+		const settings = settingsSection('settings', null, { ...settingDefaults, ...initial });
+		settings.tab('routes', '默认线路');
+		settings.tab('dns', 'DNS 设置');
+		settings.tab('ports', '监听端口');
+		settings.tab('config', '配置备份');
 		const logSettings = settingsSection('logging', null, initial);
 		const serviceLogLimits = [8, 16, 32];
 		let serviceLogLimit = 32;
@@ -212,24 +232,43 @@ return view.extend({
 		const clear = E('button', { class: 'cbi-button cbi-button-remove', type: 'button',
 			title: '仅重置此页显示，旧记录仍保留在系统日志中。' }, ['重置日志显示']);
 		const options = {};
-		function option(section, type, key, label, description) {
-			const value = section.option(type, key, label, description);
+		function option(section, type, key, label, description, tab) {
+			const value = tab ? section.taboption(tab, type, key, label, description) : section.option(type, key, label, description);
 			options[key] = value;
 			return value;
 		}
-		const mode = option(downloads, form.ListValue, 'mode', '服务模式',
-			'DNS + HTTP 302 可将 Xbox 的 HTTP 下载切到 CN 线路。仅 DNS 选点时，cn1、cn2 只影响对应的 .cn 域名，原始 .com 域名使用 Xbox com 下载 IP 或系统 DNS。');
+		const mode = option(settings, form.ListValue, 'mode', '服务模式',
+			'DNS + HTTP 302 可将 Xbox 的 HTTP 下载切到 CN 线路。仅 DNS 选点时，cn1、cn2 只影响对应的 .cn 域名，原始 .com 域名使用 Xbox com 下载 IP 或系统 DNS。', 'routes');
 		mode.default = 'redirect';
-		mode.value('redirect', 'DNS + HTTP 302');
-		mode.value('dns', '仅 DNS 选点');
+		for (const [key, label] of Object.entries(modeLabels)) mode.value(key, label);
 		for (const [key, label] of Object.entries(nodeLabels)) {
-			option(downloads, form.Value, key, label).placeholder = '自动解析';
+			option(settings, form.Value, key, label, null, 'routes').placeholder = '自动解析';
 		}
-		option(downloads, form.Value, 'upstream', '上游 DNS').placeholder = '使用路由器现有 DNS';
-		option(downloads, form.Value, 'probe_domain', 'DNS 探测域名',
-			'可填写一个本网络允许解析且返回公网 IPv4 的域名。插件优先查询它，失败时再使用内置探针。').placeholder = '使用内置探针';
-		option(downloads, form.Flag, 'filter_aaaa', '过滤已选设备的 AAAA 应答',
-			'移除默认线路 DNS 应答中的 IPv6 地址。选择「保留 IPv6，接管 DNS」的设备仍会收到普通域名的 IPv6 地址。');
+		option(settings, form.Value, 'upstream', '上游 DNS', null, 'dns').placeholder = '使用路由器现有 DNS';
+		option(settings, form.Value, 'probe_domain', 'DNS 探测域名',
+			'可填写一个本网络允许解析且返回公网 IPv4 的域名。插件优先查询它，失败时再使用内置探针。', 'dns').placeholder = '使用内置探针';
+		option(settings, form.Flag, 'filter_aaaa', '过滤默认线路 DNS 应答中的 IPv6 地址',
+			'开启后，使用默认线路的设备通过插件查询域名时只会收到 IPv4 地址。选择「保留 IPv6，接管 DNS」的设备仍可查询普通域名的 IPv6 地址。', 'dns');
+		option(settings, form.Value, 'dns_port', 'DNS 起始端口',
+			'默认 15353。需要独立 DNS 实例的设备会从后续空闲端口分配。', 'ports').datatype = 'range(1024,65535)';
+		option(settings, form.Value, 'http_port', 'HTTP 302 监听端口',
+			'默认 18080。所有设备共用，仅在「DNS + HTTP 302」模式下监听。', 'ports').datatype = 'range(1024,65535)';
+		const runtimePorts = E('div', { class: 'xb-overview-values' });
+		settings.taboption('ports', form.DummyValue, '_runtime_ports', '当前监听端口').renderWidget = () => runtimePorts;
+		settings.taboption('config', form.DummyValue, '_config_backup', '配置文件').renderWidget = () => backupPanel.render({
+			keys: ['client', 'main_ip', 'legacy_ip', ...extraKeys], defaults: settingDefaults,
+			read: getStatus, isUpdating: () => updating, writable: L.hasViewPermission() !== false,
+			validate: async saved => {
+				try {
+					const result = await validateBackup(JSON.stringify(saved));
+					return { code: result?.error, message: result?.error === '' ? '' : errors[result?.error] || '备份中的设置无效。' };
+				} catch (error) {
+					return { message: '无法在路由器上验证配置，请稍后重试。' };
+				}
+			},
+			remap: saved => devices.remapBackup(saved),
+			restore: saved => { restoreFields(saved); updateControls(); }
+		});
 		logSettings.tab('recent-logs', '转发日志');
 		logSettings.tab('service-events', '插件日志');
 		logSettings.tab('log-settings', '日志设置');
@@ -254,8 +293,8 @@ return view.extend({
 		const pluginSettings = settingsSection('plugin-log-settings', '插件日志设置', { display_lines: String(serviceLogLimit) });
 		const logLimit = pluginSettings.option(form.ListValue, 'display_lines', '显示条数', '仅应用于当前浏览器，选择后立即生效。');
 		for (const limit of serviceLogLimits) logLimit.value(String(limit), limit + ' 条');
-		const [downloadForm, forwardLogForm, pluginLogForm] = await Promise.all(
-			[downloads, forwardSettings, pluginSettings].map(renderSettings));
+		const [settingsForm, forwardLogForm, pluginLogForm] = await Promise.all(
+			[settings, forwardSettings, pluginSettings].map(renderSettings));
 		logSettings.taboption('log-settings', form.DummyValue, '_log_settings').render = () =>
 			E('div', { class: 'xb-log-settings' }, [forwardLogForm, pluginLogForm]);
 		const logForm = await renderSettings(logSettings);
@@ -263,11 +302,45 @@ return view.extend({
 		const serviceLog = serviceLogField.querySelector('textarea');
 		serviceLog.setAttribute('aria-label', '插件日志记录');
 		const displayedLogLimit = E('span');
-		serviceLogField.querySelector('.cbi-value-description').replaceChildren(
+		const serviceLogDescription = serviceLogField.querySelector('.cbi-value-description');
+		serviceLogDescription.replaceChildren(
 			displayedLogLimit,
 			'更多记录可在 OpenWrt「',
 			E('a', { class: 'xb-system-log-link', href: L.url('admin', 'status', 'logs', 'syslog') }, ['状态 → 系统日志']),
 			'」查看。');
+		const diagnosticScopes = { current: '本次启动', failed: '最近一次启动失败' };
+		const diagnosticScope = E('select', { 'aria-label': '诊断日志导出范围' },
+			Object.entries(diagnosticScopes).map(([value, label]) => E('option', { value }, [label])));
+		const exportLog = E('button', { type: 'button', class: 'cbi-button cbi-button-action' }, ['导出诊断日志']);
+		serviceLogDescription.after(E('div', { class: 'xb-row xb-diagnostic-actions' }, [diagnosticScope, exportLog]));
+		exportLog.addEventListener('click', async function() {
+			const scope = diagnosticScope.value;
+			exportLog.disabled = true;
+			try {
+				const result = await exportDiagnosticLog(scope);
+				if (result?.error === 'diagnostic_no_run') {
+					notify(scope === 'failed' ? '暂无已记录的启动失败。' : '暂无已记录的启动。', 'info');
+					return;
+				}
+				if (result?.error === 'diagnostic_expired') {
+					notify('系统日志中没有保留这一轮启动的记录。', 'warning');
+					return;
+				}
+				if (result?.error !== '' || !result.run || !result.log) throw new Error('Invalid diagnostic log');
+				const header = ['Xbox 下载助手诊断日志', '导出范围　' + diagnosticScopes[scope], '启动编号　' + result.run];
+				if (result.incomplete) header.push('这次启动的日志可能不完整。起始记录可能已被覆盖，或已达到导出大小上限。');
+				const url = URL.createObjectURL(new Blob([header.join('\n'), '\n\n', result.log, '\n'], { type: 'text/plain;charset=utf-8' }));
+				const link = E('a', { href: url, download: `xboxdownload-diagnostics-${result.run}.txt`, hidden: true });
+				document.body.append(link);
+				link.click();
+				link.remove();
+				setTimeout(() => URL.revokeObjectURL(url), 1000);
+			} catch (error) {
+				notify('无法导出诊断日志，请稍后重试。');
+			} finally {
+				exportLog.disabled = false;
+			}
+		});
 		const widgets = Object.fromEntries(Object.entries(options).map(([key, value]) => [
 			key, value.getUIElement(value.section.section)
 		]));
@@ -305,6 +378,9 @@ return view.extend({
 		const overviewIPv4 = E('div', { class: 'xb-overview-values' });
 		const overviewIPv6 = E('div', { class: 'xb-overview-values' });
 		const overviewDevices = E('div', { class: 'xb-overview-values' });
+		const overviewRoutes = E('div', { class: 'xb-overview-values' });
+		const editRoutes = E('button', { class: 'cbi-button cbi-button-action', type: 'button' }, ['编辑线路']);
+		const editPorts = E('button', { class: 'cbi-button cbi-button-action', type: 'button', hidden: true }, ['修改监听端口']);
 		const overviewCount = E('span', { class: 'xb-muted' });
 		const overviewEmpty = E('p', { class: 'xb-muted' }, ['尚未选择设备']);
 		const overviewPending = E('small', { class: 'xb-muted', hidden: true }, ['设备选择待保存']);
@@ -317,6 +393,9 @@ return view.extend({
 		overview.option(form.DummyValue, '_devices', '已选设备').renderWidget = () => E([
 			E('div', { class: 'xb-row' }, [overviewCount, overviewPending, manageDevices]),
 			overviewEmpty, overviewDevices
+		]);
+		overview.option(form.DummyValue, '_routes', '默认线路').renderWidget = () => E([
+			overviewRoutes, editRoutes
 		]);
 		const [statsForm, overviewForm] = await Promise.all([stats, overview].map(renderSettings));
 		const statsSection = statsForm.querySelector('.cbi-section');
@@ -366,6 +445,17 @@ return view.extend({
 			clear.disabled = updating || !state.log;
 		}
 
+		function updateRuntimePorts() {
+			const listeners = (state.listeners || []).map(({ kind, port, address }) => {
+				if (kind === 'http') return `HTTP 302　${port} TCP`;
+				if (kind === 'dns') return `默认 DNS　${port} TCP/UDP`;
+				const name = devices.discoveredName(address);
+				const device = name ? `${name} (${address})` : address;
+				return `独立 DNS · ${device}　${port} TCP/UDP`;
+			});
+			showReadonlyValues(runtimePorts, listeners.length ? listeners : ['暂无已验证的监听端口']);
+		}
+
 		function update(data) {
 			state = data;
 			devices.update(data);
@@ -382,12 +472,17 @@ return view.extend({
 				data.error ? '服务异常' : allDevicesPaused(data) ? '所有设备已暂停' : '服务正在启动';
 			if (status.textContent !== serviceLabel) status.textContent = serviceLabel;
 			status.dataset.state = data.running ? 'running' : data.enabled ? 'pending' : 'stopped';
-			const notice = data.error ? serviceErrors[data.error] || data.error :
+			const portNotice = listenerError(data.error);
+			const notice = data.error ? portNotice || serviceErrors[data.error] || data.error :
 				!data.router ? '路由器的 LAN 接口没有可用的 IPv4 地址。' :
 				paused ? dnsPauseNotices[data.upstream_state] :
 				data.running && data.upstream_state === 'fallback' ?
 					'自定义上游 DNS 无响应，普通域名已切回系统 DNS，下载加速继续运行。' : '';
 			if (serviceError.textContent !== notice) serviceError.textContent = notice;
+			editPorts.hidden = !portNotice;
+			updateRuntimePorts();
+			const routes = Object.entries(nodeLabels).filter(([key]) => data[key]).map(([key, label]) => `${label}　${data[key]}`);
+			showReadonlyValues(overviewRoutes, [modeLabels[data.mode] || modeLabels.redirect, ...(routes.length ? routes : ['下载节点自动解析'])]);
 			const selected = normalizeClients(data.client || '').split(',').filter(Boolean);
 			const pausedDevices = normalizeClients(data.paused_devices || '').split(',');
 			const enabledDevices = data.enabled ? selected.filter(ip => !pausedDevices.includes(ip)).length : 0;
@@ -463,7 +558,9 @@ return view.extend({
 				}
 				if (typeof response?.error !== 'string') throw new Error('Invalid configuration reply');
 				if (response.error !== '') {
-					notify(errors[response.error] || '参数无效或服务暂时不可用。');
+				const portNotice = listenerError(response.error);
+				notify(portNotice ? portNotice + '已恢复原设置。' : errors[response.error] || '参数无效或服务暂时不可用。');
+				if (portNotice || ['dns_port', 'http_port', 'listener_ports'].includes(response.error)) openSettings('ports');
 					if (response.error === 'rollback' || response.error === 'rollback_rules')
 						await getStatus().then(update, () => {});
 					return false;
@@ -598,25 +695,11 @@ return view.extend({
 			return { saved: state[key] || '', draft: (widgets[key].getValue() || '').trim(), running: state.running };
 		}, () => updating);
 		const toolbar = E('section', { class: 'cbi-section xb-row xb-service-head', 'aria-label': '服务状态' }, [
-			E('div', {}, [status, serviceError]),
+			E('div', {}, [status, serviceError, editPorts]),
 			E('div', { class: 'xb-row' }, [goDevices, primary, stop])
 		]);
-		const backup = backupPanel.render({
-			keys: ['client', 'main_ip', 'legacy_ip', ...extraKeys], defaults: settingDefaults,
-			read: getStatus, isUpdating: () => updating, writable: L.hasViewPermission() !== false,
-			validate: async settings => {
-				try {
-					const result = await validateBackup(JSON.stringify(settings));
-					return { code: result?.error, message: result?.error === '' ? '' : errors[result?.error] || '备份中的设置无效。' };
-				} catch (error) {
-					return { message: '无法在路由器上验证配置，请稍后重试。' };
-				}
-			},
-			remap: devices.remapBackup,
-			restore: settings => { restoreFields(settings); updateControls(); }
-		});
 		const serviceOverview = E('div', { class: 'xb-service-overview' }, [statsForm, overviewForm]);
-		const service = E('div', {}, [addressNotice, serviceOverview, downloadForm, backup]);
+		const service = E('div', {}, [addressNotice, serviceOverview]);
 		const about = await aboutPage.render(L.resource('xboxdownload_openwrt/logo.svg'), () => {
 			if (updating) return '请等待配置操作完成后再安装更新。';
 			if (Object.keys(settingsPatch(fields(), formBase)).length || speed.settingsChanged())
@@ -624,7 +707,7 @@ return view.extend({
 			if (speed.isTesting()) return '请等待测速结束，或停止测速后再安装更新。';
 			return '';
 		});
-		const pages = { service, devices: devices.element, speed: speed.element, logs: logForm, about };
+		const pages = { service, settings: settingsForm, devices: devices.element, speed: speed.element, logs: logForm, about };
 		const header = await new form.JSONMap({}, 'Xbox 下载助手', [
 			'在 OpenWrt 上为选定设备加速 Xbox 下载。 ',
 			E('a', {
@@ -640,12 +723,19 @@ return view.extend({
 		title.append(' ', E('small', {}, '(OpenWrt)'));
 		devices.element.addEventListener('xbox-devices-changed', function() {
 			updateDeviceOverview();
+			updateRuntimePorts();
 			updateControls();
 		});
-		function refreshServiceDevices() {
-			if (!service.hidden && !updating && devices.selected().length) return devices.refresh();
+		const portsPane = settingsForm.querySelector('[data-tab-title][data-tab="ports"]');
+		function refreshVisibleDevices() {
+			if (updating) return;
+			const showingDevices = !service.hidden && devices.selected().length;
+			const showingPorts = !settingsForm.hidden && portsPane?.dataset.tabActive === 'true';
+			if (showingDevices || showingPorts) return devices.refresh();
 		}
-		service.addEventListener('cbi-tab-active', refreshServiceDevices);
+		service.addEventListener('cbi-tab-active', refreshVisibleDevices);
+		settingsForm.addEventListener('cbi-tab-active', refreshVisibleDevices);
+		portsPane?.addEventListener('cbi-tab-active', refreshVisibleDevices);
 		devices.element.addEventListener('cbi-tab-active', devices.refresh);
 		const tabs = E('div', {}, Object.values(pages));
 		tabs.addEventListener('input', updateControls);
@@ -693,6 +783,12 @@ return view.extend({
 			openTab(paths.get(location.pathname.replace(/\/$/, '')) || 'service', false);
 		}
 		window.addEventListener('popstate', showCurrentPage);
+		function openSettings(section) {
+			openTab('settings');
+			settingsForm.querySelector(`[data-tab="${section}"] > a`)?.click();
+		}
+		editRoutes.addEventListener('click', () => openSettings('routes'));
+		editPorts.addEventListener('click', () => openSettings('ports'));
 		goSpeed.addEventListener('click', function() {
 			openTab('speed');
 			speed.element.querySelector('[data-tab="speed-nodes"] > a')?.click();
@@ -718,7 +814,7 @@ return view.extend({
 			if (!updating)
 				return getStatus().then(function(data) { if (!updating && state === snapshot) update(data); });
 		}, 10);
-		poll.add(refreshServiceDevices, 30);
+		poll.add(refreshVisibleDevices, 30);
 		return app;
 	}
 });

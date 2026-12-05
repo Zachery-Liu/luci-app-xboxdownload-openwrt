@@ -180,19 +180,6 @@
 	overflow-wrap: anywhere;
 }
 
-.xb-app .xb-backup {
-	margin-block-start: 1rem;
-}
-
-.xb-app .xb-backup-body {
-	padding: .875rem 1rem;
-}
-
-.xb-app .xb-backup-body > p {
-	margin: 0 0 .75rem;
-	padding: 0;
-}
-
 #modal_overlay > .modal.xb-backup-modal input[type="file"] {
 	max-width: 100%;
 }
@@ -212,7 +199,7 @@
 	display: none !important;
 }
 
-.xb-app :is(#cbi-xboxdownload-stats, #cbi-xboxdownload-overview, #cbi-xboxdownload-downloads, .xb-about-output) .cbi-section-node {
+.xb-app :is(#cbi-xboxdownload-stats, #cbi-xboxdownload-overview, #cbi-xboxdownload-settings, .xb-about-output) .cbi-section-node {
 	padding-block-start: .75rem;
 }
 
@@ -220,7 +207,7 @@
 	padding-block-end: .75rem;
 }
 
-.xb-app #cbi-xboxdownload-downloads .xb-row > .cbi-value-description {
+.xb-app #cbi-xboxdownload-settings .xb-row > .cbi-value-description {
 	flex-basis: 100%;
 	min-width: 0;
 	white-space: normal;
@@ -344,6 +331,10 @@
 	user-select: text;
 }
 
+.xb-app #cbi-xboxdownload-settings [data-name="_runtime_ports"] .xb-overview-value {
+	inline-size: 56ch;
+}
+
 .xb-app .xb-row + .xb-overview-values {
 	margin-top: 4px;
 }
@@ -446,6 +437,10 @@
 	padding: 1rem;
 }
 
+.xb-app .xb-diagnostic-actions {
+	margin-block-start: .75rem;
+}
+
 .xb-app .xb-log-settings .cbi-section-node {
 	padding: .75rem;
 }
@@ -522,22 +517,25 @@
 }
 
 @media (max-width: 767px) {
-	.xb-app :is(#cbi-xboxdownload-overview, #cbi-xboxdownload-downloads) .cbi-value:not(.hidden) {
+	.xb-app #cbi-xboxdownload-settings .cbi-tabmenu {
+		margin-inline: 0;
+	}
+	.xb-app :is(#cbi-xboxdownload-overview, #cbi-xboxdownload-settings) .cbi-value:not(.hidden) {
 		display: block;
 	}
-	.xb-app :is(#cbi-xboxdownload-overview, #cbi-xboxdownload-downloads) .cbi-value > .cbi-value-title {
+	.xb-app :is(#cbi-xboxdownload-overview, #cbi-xboxdownload-settings) .cbi-value > .cbi-value-title {
 		display: block;
 		float: none;
 		inline-size: auto;
 		padding-inline: 0;
 		text-align: start;
 	}
-	.xb-app :is(#cbi-xboxdownload-overview, #cbi-xboxdownload-downloads) .cbi-value > .cbi-value-field {
+	.xb-app :is(#cbi-xboxdownload-overview, #cbi-xboxdownload-settings) .cbi-value > .cbi-value-field {
 		display: block;
 		margin-inline: 0;
 		padding-inline: 0;
 	}
-	.xb-app #cbi-xboxdownload-downloads :is(input, select, .cbi-dropdown) {
+	.xb-app #cbi-xboxdownload-settings :is(input, select, .cbi-dropdown) {
 		min-inline-size: 0;
 		max-inline-size: 100%;
 	}

@@ -2,7 +2,7 @@
 	"luci-app-xboxdownload_openwrt": {
 		"description": "Manage Xbox download acceleration",
 		"read": { "ubus": {
-			"xboxdownload_openwrt": ["status", "update_check", "update_status"],
+			"xboxdownload_openwrt": ["status", "export_diagnostic_log", "update_check", "update_status"],
 			"luci-rpc": ["getHostHints"],
 			"network.interface.lan": ["status"]
 		} },

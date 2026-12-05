@@ -88,6 +88,32 @@ write_device_dns() (
 	write_dns "$port" "$dns6" "$upstream_file"
 )
 
+list_listener_ports() {
+	local sockets
+	set --
+	for sockets in /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6; do
+		[ ! -r "$sockets" ] || set -- "$@" "$sockets"
+	done
+	[ "$#" -gt 0 ] || return 1
+	awk '
+		BEGIN { hex = "0123456789ABCDEF" }
+		FNR > 1 {
+			tcp = FILENAME ~ /tcp6?$/
+			if (tcp && $4 != "0A") next
+			address = toupper($2)
+			port = 0
+			for (i = length(address) - 3; i <= length(address); i++)
+				port = 16 * port + index(hex, substr(address, i, 1)) - 1
+			printf "%s:%d ", (tcp ? "tcp" : "udp"), port
+		}' "$@"
+}
+
+listener_port_in_use() {
+	case " ${occupied_ports:-}" in *" tcp:$1 "*) return 0 ;; esac
+	[ "$2" = dns ] || return 1
+	case " ${occupied_ports:-}" in *" udp:$1 "*) return 0 ;; *) return 1 ;; esac
+}
+
 prepare_dns_profiles() {
 	local address row route mac policy port=$DNS_PORT preferred shared_ipv6=0 key value
 	: > "$DNS_PROFILES" || return 1
@@ -103,7 +129,12 @@ prepare_dns_profiles() {
 		mac=${mac%%/*}
 		route=$(device_route "$address")
 		case "$policy:$filter_aaaa:$shared_ipv6:$route" in block:?:1:*|dns:1:*|*:*:*:?*) ;; *) continue ;; esac
-		port=$((port + 1))
+		while :; do
+			port=$((port + 1))
+			[ "$port" -le 65535 ] || { report_error 'No free device DNS listener port'; return 1; }
+			if [ "${mode:-redirect}" = redirect ] && [ "$port" = "$HTTP_PORT" ]; then continue; fi
+			listener_port_in_use "$port" dns || break
+		done
 		preferred=inherit
 		if [ -n "$route" ]; then
 			preferred=$(printf '%s\n' "$route" | cut -d/ -f3)
@@ -114,6 +145,30 @@ prepare_dns_profiles() {
 			printf '%s %s %s %s %s\n' "$port" "$address" "${mac:--}" "${policy:-system}" "$preferred" >> "$DNS_PROFILES" || return 1
 	done
 }
+
+prepare_listener_configs() (
+	local occupied_ports attempt
+	# Wait for the previous supervisor to close its listeners before checking for conflicts.
+	for attempt in 1 2 3 4 5; do
+		flock -xn 7 && break
+		[ "$attempt" -lt 5 ] || { report_error 'Could not wait for previous listeners to stop'; exit 1; }
+		sleep 1
+	done
+	occupied_ports=$(list_listener_ports) || { report_error 'Could not check listener ports'; exit 1; }
+	if listener_port_in_use "$DNS_PORT" dns; then
+		report_error "DNS listener port $DNS_PORT is in use"
+		exit 1
+	fi
+	if [ "$mode" = redirect ] && listener_port_in_use "$HTTP_PORT" http; then
+		report_error "HTTP listener port $HTTP_PORT is in use"
+		exit 1
+	fi
+	if ! { write_dns > "$RUNDIR/dnsmasq.conf" &&
+		/usr/sbin/dnsmasq --test -C "$RUNDIR/dnsmasq.conf" >/dev/null 2>&1 && prepare_dns_profiles; }; then
+		[ -s "$RUNDIR/error" ] || report_error 'dnsmasq configuration failed'
+		exit 1
+	fi
+) 7>"$LISTENER_LOCK"
 
 write_profile_dns_rules() {
 	local family=$1 port address mac policy preferred
@@ -253,8 +308,8 @@ write_firewall() {
 }
 
 report_error() {
+	log_failed_start "${token:-}" "$1"
 	printf '%s\n' "$1" > "$RUNDIR/error"
-	logger -t xboxdownload_openwrt "$1"
 	return 1
 }
 
@@ -270,9 +325,19 @@ start_service() {
 	load_settings
 	[ "$enabled" = 1 ] || return 0
 	if all_devices_paused; then return 0; fi
+	token=$(cat /proc/sys/kernel/random/uuid) || { report_error 'Could not allocate a service instance'; return 1; }
+	remember_diagnostic_run current "$token" || diagnostic_log "$token" event 'Could not record the startup for log export'
+	diagnostic_log "$token" start 'Starting Xbox download helper'
 
 	lan_network || { report_error 'LAN IPv4 unavailable'; return 1; }
 	validation=$(validate_settings) || { report_error "Invalid settings: $validation"; return 1; }
+	DNS_PORT=${dns_port:-$DNS_PORT}
+	HTTP_PORT=${http_port:-$HTTP_PORT}
+	if [ "$mode" = redirect ]; then
+		diagnostic_log "$token" event "Configured DNS port $DNS_PORT and HTTP 302 port $HTTP_PORT"
+	else
+		diagnostic_log "$token" event "Configured DNS port $DNS_PORT (DNS-only mode)"
+	fi
 	client=$(normalize_clients "$client")
 	ipv6_devices=$(normalize_ipv6_devices "$ipv6_devices")
 	paused_devices=$(normalize_paused_devices "$paused_devices")
@@ -294,9 +359,10 @@ start_service() {
 	else
 		: > "$HTTPS_ORIGINS"
 	fi
-	{ write_dns > "$RUNDIR/dnsmasq.conf" &&
-		/usr/sbin/dnsmasq --test -C "$RUNDIR/dnsmasq.conf" >/dev/null 2>&1 && prepare_dns_profiles; } ||
-		{ report_error 'dnsmasq configuration failed'; return 1; }
+	if ! prepare_listener_configs; then
+		[ -s "$RUNDIR/error" ] || report_error 'Could not prepare service listeners'
+		return 1
+	fi
 	use_default_upstream=$(awk -v clients="$client" '
 		$5 == "inherit" { inherited = 1 }
 		END { print (inherited || NR < split(clients, addresses, ",")) ? 1 : 0 }
@@ -307,10 +373,10 @@ start_service() {
 		{ report_error 'Invalid nftables rules'; return 1; }
 
 	printf '%s %s\n' "$log_mode" "$log_path" > "$RUNDIR/http-log"
-	token=$(cat /proc/sys/kernel/random/uuid) || return 1
-	with_service_lock prepare_instance "$token" || return 1
+	with_service_lock prepare_instance "$token" || { report_error 'Could not prepare the service instance'; return 1; }
 	procd_open_instance service
-	procd_set_param command "$DATA/supervise" "$token" "$lan_ip" "$mode" "$upstream" "$dns_ipv6" "$probe_domain" "$use_default_upstream" "$log_mode"
+	procd_set_param command "$DATA/supervise" "$token" "$lan_ip" "$mode" "$upstream" "$dns_ipv6" \
+		"$probe_domain" "$use_default_upstream" "$log_mode" "$DNS_PORT" "$HTTP_PORT"
 	procd_set_param respawn 3600 1 5
 	procd_set_param term_timeout 3
 	procd_set_param stderr 1
@@ -318,14 +384,14 @@ start_service() {
 }
 
 remove_instance() {
-	local stopped=0 had_instance=0
-	[ ! -s "$RUNDIR/instance" ] || had_instance=1
+	local stopped=0 token
+	token=$(cat "$RUNDIR/instance" 2>/dev/null) || token=
 	rm -f "$RUNDIR/instance" "$RUNDIR/owner" "$RUNDIR/ready" "$RUNDIR/error" "$RUNDIR/service-start" "$UPSTREAM_STATE" || stopped=1
 	clear_rules || stopped=1
 	if [ "$stopped" = 0 ]; then
-		[ "$had_instance" = 0 ] || logger -t xboxdownload_openwrt 'Service stopped and interception removed'
+		[ -z "$token" ] || diagnostic_log "$token" stop 'Service stopped and interception removed'
 	else
-		logger -t xboxdownload_openwrt 'Could not stop the service or remove interception rules'
+		diagnostic_log "$token" event 'Could not stop the service or remove interception rules'
 	fi
 	return "$stopped"
 }

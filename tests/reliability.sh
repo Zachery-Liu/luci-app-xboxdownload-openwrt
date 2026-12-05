@@ -249,6 +249,14 @@ done
 ubus_rpc() {
 	chroot "$root" ubus -s "$socket" -t 4 "$@"
 }
+chroot "$root" /sbin/logd -S 64 &
+log_pid=$!
+children="$children $log_pid"
+for attempt in $(seq 1 25); do
+	[ "$(ubus_rpc list log 2>/dev/null)" != log ] || break
+	sleep 0.2
+done
+[ "$(ubus_rpc list log)" = log ]
 chroot "$root" /sbin/procd -s "$socket" &
 procd_pid=$!
 children="$children $procd_pid"
@@ -301,9 +309,130 @@ wait_value "$run/ready" "$instance"
 [ "$(cat "$run/stat-respawn")" = "$((respawns_before + 1))" ]
 run_init stop
 assert_rules_removed
+echo 'PASS: real procd starts, respawns after SIGKILL, reloads, and stops the installed init service'
+
+chroot "$root" /usr/sbin/dnsmasq -k -C /dev/null --no-resolv --bind-interfaces \
+	--listen-address=127.0.0.1 --port=25354 --host-record=occupied.test,192.0.2.9 &
+occupied_dns=$!
+children="$children $occupied_dns"
+for attempt in $(seq 1 20); do
+	if ss -H -ltn 'sport = :25354' | grep -q ':25354'; then break; fi
+	sleep 0.2
+done
+ss -H -ltn 'sport = :25354' | grep -q ':25354'
+
+diagnostic_export() {
+	printf '{"scope":"%s"}\n' "$1" | chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call export_diagnostic_log
+}
+
+chroot "$root" uci batch <<'EOF'
+set xboxdownload_openwrt.main.dns_port=25354
+commit xboxdownload_openwrt
+EOF
+run_init start || true
+grep -qx 'DNS listener port 25354 is in use' "$run/error"
+assert_rules_removed
+failed_dns=$(cat "$run/diagnostic-failed")
+[ "$failed_dns" = "$(cat "$run/diagnostic-current")" ]
+diagnostic_export current | python3 -c '
+import json, sys
+report = json.load(sys.stdin)
+assert report["error"] == "" and not report["incomplete"], report
+log = report["log"]
+assert log.index("Starting Xbox download helper") < log.index("DNS listener port 25354 is in use"), log
+assert "Service started" not in log, log'
+
+chroot "$root" uci batch <<'EOF'
+set xboxdownload_openwrt.main.mode=redirect
+set xboxdownload_openwrt.main.dns_port=25353
+set xboxdownload_openwrt.main.http_port=25354
+set xboxdownload_openwrt.main.device_routes=192.0.2.2/0//93.184.216.82///////
+commit xboxdownload_openwrt
+EOF
+run_init start || true
+grep -qx 'HTTP listener port 25354 is in use' "$run/error"
+assert_rules_removed
+failed_http=$(cat "$run/diagnostic-failed")
+[ "$failed_http" != "$failed_dns" ]
+
+chroot "$root" uci batch <<'EOF'
+set xboxdownload_openwrt.main.http_port=25355
+commit xboxdownload_openwrt
+EOF
+run_init start
+wait_value "$run/ready" "$(cat "$run/instance")"
+grep -qx '25356 192.0.2.2 - system system' "$run/dns-profiles"
+[ "$(dig +short +tries=1 +time=2 @127.0.0.1 -p 25353 assets1.xboxlive.cn)" = 93.184.216.80 ]
+[ "$(dig +tcp +short +tries=1 +time=2 @127.0.0.1 -p 25356 assets1.xboxlive.cn)" = 93.184.216.82 ]
+curl -fsS --noproxy '*' http://192.0.2.1:25355/health.txt | grep -Fxq xboxdownload-openwrt
+current_run=$(cat "$run/diagnostic-current")
+[ "$current_run" = "$(cat "$run/instance")" ]
+[ "$failed_http" = "$(cat "$run/diagnostic-failed")" ]
+chroot "$root" sh -c '
+	index=1
+	while [ "$index" -le 40 ]; do
+		logger -t xboxdownload_openwrt "run=$1 event=event export sample $index"
+		index=$((index + 1))
+	done
+	logger -t xboxdownload_openwrt "HTTP 302 sample forwarding event"
+' sh "$current_run"
+diagnostic_export current | python3 -c '
+import json, sys
+report = json.load(sys.stdin)
+assert report["error"] == "" and not report["incomplete"], report
+log = report["log"]
+assert len(log.splitlines()) > 40, log
+assert log.index("Starting Xbox download helper") < log.index("Service started in redirect mode") < log.index("export sample 1"), log
+assert "port 25354 is in use" not in log and "sample forwarding event" not in log, log'
+diagnostic_export failed | python3 -c '
+import json, sys
+report = json.load(sys.stdin)
+assert report["error"] == "" and not report["incomplete"], report
+log = report["log"]
+assert "HTTP listener port 25354 is in use" in log, log
+assert "DNS listener port 25354 is in use" not in log and "export sample" not in log, log'
+chroot "$root" uci set xboxdownload_openwrt.main.dns_port=25400
+chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call status | python3 -c '
+import json, sys
+status = json.load(sys.stdin)
+assert status["dns_port"] == "25400"
+assert status["listeners"] == [
+    {"kind": "dns", "port": 25353},
+    {"kind": "http", "port": 25355},
+    {"kind": "device", "port": 25356, "address": "192.0.2.2"},
+]'
+chroot "$root" uci revert xboxdownload_openwrt
+run_init stop
+assert_rules_removed
+chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call status | python3 -c '
+import json, sys
+assert json.load(sys.stdin)["listeners"] == []'
+diagnostic_export current | python3 -c '
+import json, sys
+report = json.load(sys.stdin)
+assert "Service stopped and interception removed" in report["log"], report'
+partial_run=00000000-0000-4000-8000-000000000001
+printf '%s\n' "$partial_run" > "$run/diagnostic-current"
+chroot "$root" logger -t xboxdownload_openwrt "run=$partial_run event=event log after the missing startup marker"
+diagnostic_export current | python3 -c '
+import json, sys
+report = json.load(sys.stdin)
+assert report["error"] == "" and report["incomplete"], report
+assert "log after the missing startup marker" in report["log"], report'
+printf '%s\n' "$current_run" > "$run/diagnostic-current"
+echo 'PASS: diagnostic exports select one startup and report when the startup marker is missing'
+kill "$occupied_dns"
+wait "$occupied_dns"
+chroot "$root" uci batch <<'EOF'
+set xboxdownload_openwrt.main.mode=dns
+delete xboxdownload_openwrt.main.dns_port
+delete xboxdownload_openwrt.main.http_port
+delete xboxdownload_openwrt.main.device_routes
+commit xboxdownload_openwrt
+EOF
 kill -KILL "$procd_pid"
 wait "$procd_pid" 2>/dev/null || true
-echo 'PASS: real procd starts, respawns after SIGKILL, reloads, and stops the installed init service'
+echo 'PASS: custom listeners start, report conflicts, and skip reserved ports for device DNS'
 
 # Run the real rpcd configuration logic and UCI, using an init fixture to emulate procd outcomes.
 sed -i 's@^INIT=.*@INIT=/tmp/test-init@; s@^\. /lib/functions/network.sh$@. /tmp/test-network@' "$rpc"

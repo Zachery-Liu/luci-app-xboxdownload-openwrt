@@ -102,6 +102,8 @@ def configure_reply(state, call, requests):
     elif method == 'configure':
         background = args.pop('background', 0)
         requests.append(args)
+        if failure := state.pop('_configure_error', ''):
+            return {'jsonrpc': '2.0', 'id': call.get('id'), 'result': [0, {'error': failure}]}
         extra = json.loads(args['extra'])
         state.update(extra)
         state.update({key: args[key] for key in ['client', 'main_ip', 'legacy_ip'] if key in args})
@@ -136,6 +138,9 @@ def configure_reply(state, call, requests):
             return {'jsonrpc': '2.0', 'id': call['id'], 'result': failures.pop(0)}
         state['log'] = ''
         data = {'error': ''}
+    elif method == 'export_diagnostic_log':
+        state.setdefault('_diagnostic_scopes', []).append(args['scope'])
+        data = state.get('_diagnostic_exports', {}).get(args['scope'], {'error': 'diagnostic_no_run'})
     elif method == 'import_nodes':
         data = {'origin': 'github', 'nodes': '93.184.216.21\t示例节点'}
     elif method == 'probe':
@@ -238,7 +243,7 @@ def check_mobile_service(browser, theme):
         serve_luci(page, theme, state, [], [])
         page.goto(base_url + '/service')
         overview = page.locator('#cbi-xboxdownload-overview')
-        downloads = page.locator('#cbi-xboxdownload-downloads')
+        settings = page.locator('#cbi-xboxdownload-settings')
         stats = page.get_by_role('region', name='运行统计')
         expect(stats.locator('dt')).to_have_text([
             'DNS 查询次数', 'HTTP 302 跳转次数', '本次服务运行时长', '加速设备', 'DNS 回退次数', '异常重启次数'
@@ -277,18 +282,21 @@ def check_mobile_service(browser, theme):
             assert abs(first['width'] - second['width']) <= 1, (width, first, second)
             bounds = stats.bounding_box()
             assert bounds and second['y'] - bounds['y'] - bounds['height'] >= 12, width
-            for section in (overview, downloads):
-                assert section.evaluate('section => section.scrollWidth <= section.clientWidth'), (width, section)
-                assert section.locator('.cbi-value').evaluate_all('''rows => rows.every(row => {
-                    const title = row.querySelector('.cbi-value-title').getBoundingClientRect();
-                    const field = row.querySelector('.cbi-value-field').getBoundingClientRect();
-                    return field.top >= title.bottom && Math.abs(field.left - title.left) <= 1;
-                })'''), (width, section)
+            assert overview.evaluate('section => section.scrollWidth <= section.clientWidth'), width
+            assert overview.locator('.cbi-value').evaluate_all('''rows => rows.every(row => {
+                const title = row.querySelector('.cbi-value-title').getBoundingClientRect();
+                const field = row.querySelector('.cbi-value-field').getBoundingClientRect();
+                return field.top >= title.bottom && Math.abs(field.left - title.left) <= 1;
+            })'''), width
             assert overview.locator('.xb-overview-value').evaluate_all(
                 'values => values.every(value => value.scrollWidth <= value.clientWidth)')
             help_button = overview.get_by_role('button', name='IPv6 与下载加速').bounding_box()
             assert help_button and help_button['width'] == help_button['height'] >= 24, help_button
             help_sizes[width] = help_button['width']
+            overview.get_by_role('button', name='编辑线路').click()
+            expect(field(page)).to_be_visible()
+            assert settings.evaluate('section => section.scrollWidth <= section.clientWidth'), width
+            page.go_back()
         overview.get_by_role('button', name='管理设备').click()
         expect(page.locator('.xb-device-table').get_by_text(device['name'], exact=True)).to_be_visible()
         page.get_by_role('button', name='新增设备').click()
@@ -301,6 +309,49 @@ def check_mobile_service(browser, theme):
     finally:
         device['name'] = device_name
         page.close()
+
+
+def check_listener_settings(browser, theme):
+    page = browser.new_page()
+    state = dict(initial, running=False, error='DNS listener port 15353 is in use')
+    requests = []
+    serve_luci(page, theme, state, requests, [])
+    page.goto(base_url + '/service')
+    menu = page.locator('#tabmenu')
+    expect(menu.get_by_role('link')).to_have_text(['服务', '设置', '设备', '测速', '日志', '关于'])
+    page.get_by_role('button', name='修改监听端口').click()
+    settings = page.locator('#cbi-xboxdownload-settings')
+    dns_port = settings.get_by_label('DNS 起始端口')
+    expect(dns_port).to_have_value('15353')
+    expect(settings.get_by_label('HTTP 302 监听端口')).to_have_value('18080')
+    expect(settings.get_by_text('暂无已验证的监听端口')).to_be_visible()
+    dns_port.fill('25353')
+    settings.get_by_role('link', name='DNS 设置', exact=True).click()
+    expect(settings.get_by_text('过滤默认线路 DNS 应答中的 IPv6 地址', exact=True)).to_be_visible()
+    expect(settings.get_by_role('checkbox')).not_to_be_checked()
+    state['_configure_error'] = 'DNS listener port 25353 is in use'
+    apply(page)
+    expect(page.get_by_text('DNS 监听端口 25353 已被占用。已恢复原设置。')).to_be_visible()
+    expect(dns_port).to_be_visible()
+    expect(dns_port).to_have_value('25353')
+    dns_port.fill('25354')
+    state.pop('error')
+    state.update(running=True, listeners=[
+        {'kind': 'dns', 'port': 25354},
+        {'kind': 'http', 'port': 18080},
+        {'kind': 'device', 'address': '192.168.1.156', 'port': 25356},
+        {'kind': 'device', 'address': '192.168.1.157', 'port': 25357}
+    ])
+    apply(page)
+    expect(page.get_by_text('已保存并应用。')).to_be_visible()
+    page.reload()
+    settings.get_by_role('link', name='监听端口', exact=True).click()
+    expect(settings.get_by_text('独立 DNS · Xbox (192.168.1.156)　25356 TCP/UDP')).to_be_visible()
+    expect(settings.get_by_text('独立 DNS · 192.168.1.157　25357 TCP/UDP')).to_be_visible()
+    dns_port.fill('25400')
+    expect(settings.get_by_text('默认 DNS　25354 TCP/UDP')).to_be_visible()
+    assert requests == [{'extra': '{"dns_port":"25353"}'}, {'extra': '{"dns_port":"25354"}'}], requests
+    page.close()
 
 
 def check_about(browser, theme):
@@ -488,8 +539,12 @@ def check_config_backup(browser, theme):
     state = initial.copy()
     requests = []
     serve_luci(page, theme, state, requests, [])
-    page.goto(base_url + '/service')
+    page.goto(base_url + '/settings')
     field(page).fill('93.184.216.30')
+    page.locator('#tabmenu').get_by_role('link', name='服务', exact=True).click()
+    expect(page.get_by_role('button', name='导出配置')).to_be_hidden()
+    page.locator('#tabmenu').get_by_role('link', name='设置', exact=True).click()
+    page.get_by_role('link', name='配置备份', exact=True).click()
     with page.expect_download() as exported:
         page.get_by_role('button', name='导出配置').click()
     backup = json.loads(exported.value.path().read_text(encoding='utf-8'))
@@ -512,10 +567,13 @@ def check_config_backup(browser, theme):
     settings = dict(backup['settings'], client='192.168.1.155', main_ip='93.184.216.31',
                     ipv6_devices='192.168.1.155/02:00:00:00:00:55/dns', device_routes=route)
     settings.pop('paused_devices')
+    settings.pop('dns_port')
+    settings.pop('http_port')
     select_file(dict(backup, settings=settings))
     expect(dialog.get_by_text('校验通过。')).to_be_visible()
     expect(dialog.get_by_text('设备 IPv4：192.168.1.155')).to_be_visible()
     dialog.get_by_role('button', name='载入草稿').click()
+    page.get_by_role('link', name='默认线路', exact=True).click()
     expect(field(page)).to_have_value('93.184.216.31')
     assert not requests
     apply(page)
@@ -538,7 +596,8 @@ def check_cross_subnet_backup(browser, theme, backup):
     requests = []
     page = browser.new_page(viewport={'width': 320, 'height': 800})
     serve_luci(page, theme, state, requests, [])
-    page.goto(base_url + '/service')
+    page.goto(base_url + '/settings')
+    page.get_by_role('link', name='配置备份', exact=True).click()
     page.get_by_role('button', name='导入配置').click()
     dialog = page.get_by_role('dialog', name='导入配置')
     dialog.get_by_label('选择配置备份').set_input_files({
@@ -665,14 +724,51 @@ def check_log_reset_replies(browser, theme):
     page.close()
 
 
+def check_diagnostic_exports(browser, theme):
+    page = browser.new_page(viewport={'width': 360, 'height': 840})
+    current = '00000000-0000-4000-8000-000000000001'
+    failed = '00000000-0000-4000-8000-000000000002'
+    state = dict(initial, service_log='visible preview only', _diagnostic_exports={
+        'current': {'error': '', 'run': current, 'incomplete': False,
+                    'log': '\n'.join(f'Runtime event {i}' for i in range(40))},
+        'failed': {'error': '', 'run': failed, 'incomplete': True,
+                   'log': 'DNS listener port 15353 is in use'}
+    })
+    serve_luci(page, theme, state, [], [])
+    page.goto(base_url + '/logs')
+    page.get_by_role('link', name='插件日志', exact=True).click()
+    expect(page.get_by_role('textbox', name='插件日志记录')).to_have_value(state['service_log'])
+    scope = page.get_by_role('combobox', name='诊断日志导出范围')
+    export = page.get_by_role('button', name='导出诊断日志')
+    expect(scope).to_have_value('current')
+    with page.expect_download() as download:
+        export.click()
+    assert download.value.suggested_filename == f'xboxdownload-diagnostics-{current}.txt'
+    content = download.value.path().read_text(encoding='utf-8')
+    assert 'Runtime event 0\n' in content and 'Runtime event 39\n' in content
+    assert 'visible preview only' not in content and '可能不完整' not in content
+    scope.select_option('failed')
+    with page.expect_download() as download:
+        export.click()
+    assert download.value.suggested_filename == f'xboxdownload-diagnostics-{failed}.txt'
+    content = download.value.path().read_text(encoding='utf-8')
+    assert '可能不完整' in content and 'DNS listener port 15353 is in use' in content
+    assert state['_diagnostic_scopes'] == ['current', 'failed']
+    page.close()
+
+
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(channel=os.environ.get('PLAYWRIGHT_CHANNEL'), headless=True)
     check_rpc_recovery(browser, bootstrap)
     print('PASS: LuCI retries a missing RPC object and presents a retry action after persistent failure')
     check_log_reset_replies(browser, bootstrap)
     print('PASS: log reset reports timeouts and empty replies and refreshes only after acknowledgement')
+    check_diagnostic_exports(browser, bootstrap)
+    print('PASS: both diagnostic scopes download the router reply independently of the log preview')
     check_mobile_service(browser, bootstrap)
     print('PASS: phone-width service fields fit and display full DNS addresses and device names')
+    check_listener_settings(browser, bootstrap)
+    print('PASS: listener settings are reachable from the service error and retain a rejected draft')
     check_device_address_change(browser, bootstrap)
     print('PASS: service address notice is independent and a confirmed device move keeps the full draft profile')
     check_about(browser, bootstrap)
@@ -723,12 +819,12 @@ with sync_playwright() as playwright:
     expect(smoke.get_by_text('已保存，等待应用。')).to_be_visible()
     assert not requests
     smoke.goto(base_url + '/service')
-    expect(field(smoke)).to_have_value('93.184.216.21')
-    for section in ('overview', 'downloads'):
-        content = app.locator(f'#cbi-xboxdownload-{section} .cbi-section-node')
-        assert content.evaluate("node => parseFloat(getComputedStyle(node).paddingBlockStart)") >= 8
     overview = app.locator('#cbi-xboxdownload-overview .cbi-section-node')
     assert overview.evaluate("node => parseFloat(getComputedStyle(node).paddingBlockEnd)") >= 8
+    app.get_by_role('button', name='编辑线路').click()
+    expect(field(smoke)).to_have_value('93.184.216.21')
+    assert app.locator('#cbi-xboxdownload-settings .cbi-section-node:visible').first.evaluate(
+        "node => parseFloat(getComputedStyle(node).paddingBlockStart)") >= 8
     state['_configure_status_timeout'] = True
     apply(smoke)
     expect(smoke.get_by_text('已保存并应用。')).to_be_visible()
@@ -867,7 +963,7 @@ with sync_playwright() as playwright:
     serve_luci(coordination, bootstrap, coordination_state, coordination_requests, [])
     waiting_probes = hold_rpc(coordination, 'probe')
     waiting_config = hold_rpc(coordination, 'configure')
-    coordination.goto(base_url + '/service')
+    coordination.goto(base_url + '/settings')
     field(coordination).fill('93.184.216.42')
     coordination.locator('#tabmenu').get_by_role('link', name='测速', exact=True).click()
     app = coordination.locator('.xb-app')
@@ -894,7 +990,7 @@ with sync_playwright() as playwright:
     expect(begin).to_be_enabled()
     expect(app.get_by_text('服务已停止', exact=True)).to_be_visible()
     assert coordination_requests == [{'enabled': 0, 'extra': '{}'}], coordination_requests
-    coordination.locator('#tabmenu').get_by_role('link', name='服务', exact=True).click()
+    coordination.locator('#tabmenu').get_by_role('link', name='设置', exact=True).click()
     expect(field(coordination)).to_have_value('93.184.216.42')
     assert coordination_state['main_ip'] == initial['main_ip']
     coordination.close()
@@ -914,7 +1010,7 @@ with sync_playwright() as playwright:
     dialog.get_by_label('局域网设备').select_option('192.168.1.156')
     dialog.get_by_label('IPv6 策略').select_option('dns')
     dialog.get_by_role('button', name='添加', exact=True).click()
-    start_page.locator('#tabmenu').get_by_role('link', name='服务', exact=True).click()
+    start_page.locator('#tabmenu').get_by_role('link', name='设置', exact=True).click()
     field(start_page).fill('93.184.216.42')
     start_page.locator('#tabmenu').get_by_role('link', name='测速', exact=True).click()
     start_app.get_by_role('link', name='测速设置').click()
@@ -931,7 +1027,7 @@ with sync_playwright() as playwright:
     start_page.reload()
     start_app.get_by_role('link', name='测速设置').click()
     expect(start_budget).to_have_value('1.5')
-    start_page.locator('#tabmenu').get_by_role('link', name='服务', exact=True).click()
+    start_page.locator('#tabmenu').get_by_role('link', name='设置', exact=True).click()
     expect(field(start_page)).to_have_value('93.184.216.42')
     start.click()
     expect(warning).to_be_visible()
@@ -1003,7 +1099,7 @@ with sync_playwright() as playwright:
     state, requests = initial.copy(), []
     page = context.new_page()
     serve_luci(page, bootstrap, state, requests, [], 'menu-bootstrap')
-    page.goto(base_url + '/service')
+    page.goto(base_url + '/settings')
     field(page).fill('93.184.216.50')
     for fault in ('timeout', 'unconfirmed', 'not-written'):
         apply(page)
@@ -1021,7 +1117,7 @@ with sync_playwright() as playwright:
     first, second = context.new_page(), context.new_page()
     for tab in (first, second):
         serve_luci(tab, bootstrap, state, requests, [], 'menu-bootstrap')
-        tab.goto(base_url + '/service')
+        tab.goto(base_url + '/settings')
         expect(field(tab)).to_have_value('93.184.216.50')
     field(first).fill('93.184.216.51')
     apply(first)
@@ -1033,6 +1129,6 @@ with sync_playwright() as playwright:
     expect(second.get_by_text('已保存并应用。')).to_be_visible()
     assert requests[-1] == {'extra': '{"log_mode":"all"}'}, requests[-1]
     assert state['main_ip'] == '93.184.216.51' and state['log_mode'] == 'all'
-    second.locator('#tabmenu').get_by_role('link', name='服务', exact=True).click()
+    second.locator('#tabmenu').get_by_role('link', name='设置', exact=True).click()
     expect(field(second)).to_have_value('93.184.216.51')
     print('PASS: a second tab changes logging without sending the older CDN or service state')

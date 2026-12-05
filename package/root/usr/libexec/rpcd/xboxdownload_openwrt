@@ -67,6 +67,58 @@ clear_logs() {
 	if logger -t xboxdownload_openwrt 'LOG RESET'; then result ''; else result logging; fi
 }
 
+read_service_log() {
+	logread -e 'xboxdownload_openwrt: ' 2>/dev/null |
+		grep -vE 'xboxdownload_openwrt: (HTTP 302 |LOG RESET$)' | tail -n 32 |
+		sed -E 's/(xboxdownload_openwrt: )run=[^[:space:]]+ event=[a-z]+ /\1/'
+}
+
+export_diagnostic_log() {
+	local scope type id report incomplete=0 newline='
+'
+	json_get_type type scope && [ "$type" = string ] || { result invalid; return; }
+	json_get_var scope scope
+	case "$scope" in current|failed) ;; *) result invalid; return ;; esac
+	id=$(cat "$RUNDIR/diagnostic-$scope" 2>/dev/null)
+	case "$id" in ''|*[!a-f0-9-]*) result diagnostic_no_run; return ;; esac
+	[ "${#id}" -eq 36 ] || { result diagnostic_no_run; return; }
+
+	# Keep the most recent 24 KiB of this attempt so the JSON reply stays bounded.
+	report=$(
+		set -o pipefail
+		logread -e 'xboxdownload_openwrt: ' 2>/dev/null | LC_ALL=C awk -v id="$id" '
+			BEGIN { tag = "xboxdownload_openwrt: "; marker = tag "run=" id " event="; first = 1 }
+			{
+				pos = index($0, tag)
+				if (!pos || substr($0, pos, length(marker)) != marker) next
+				detail = substr($0, pos + length(marker))
+				separator = index(detail, " ")
+				if (!separator) next
+				if (substr(detail, 1, separator - 1) == "start") started = 1
+				line = substr($0, 1, pos - 1) tag substr(detail, separator + 1)
+				lines[++last] = line
+				bytes += length(line) + 1
+				while (bytes > 24576) {
+					bytes -= length(lines[first]) + 1
+					delete lines[first++]
+				}
+			}
+			END {
+				if (first > last) exit
+				print (started && first == 1 ? "complete" : "partial")
+				for (i = first; i <= last; i++) print lines[i]
+			}'
+	) || { result logging; return; }
+	[ -n "$report" ] || { result diagnostic_expired; return; }
+	[ "${report%%"$newline"*}" = complete ] || incomplete=1
+	json_init
+	json_add_string error ''
+	json_add_string run "$id"
+	json_add_boolean incomplete "$incomplete"
+	json_add_string log "${report#*"$newline"}"
+	json_dump
+}
+
 add_runtime_stats() {
 	local started now
 	json_add_object stats
@@ -83,6 +135,25 @@ add_runtime_stats() {
 		esac
 	fi
 	json_close_object
+}
+
+add_runtime_listeners() {
+	local owner snapshot kind port address
+	json_add_array listeners
+	if [ "$1" = true ] && owner=$(cat "$RUNDIR/owner" 2>/dev/null) && [ -n "$owner" ] &&
+		snapshot=$(cat "$owner.listeners" 2>/dev/null) && [ "$owner" = "$(cat "$RUNDIR/owner" 2>/dev/null)" ]; then
+		while read -r kind port address; do
+			[ -n "$port" ] || continue
+			json_add_object
+			json_add_string kind "$kind"
+			json_add_int port "$port"
+			[ -z "$address" ] || json_add_string address "$address"
+			json_close_object
+		done <<-EOF
+			$snapshot
+		EOF
+	fi
+	json_close_array
 }
 
 status() {
@@ -143,9 +214,9 @@ status() {
 	done
 	json_add_string error "$(cat "$RUNDIR/error" 2>/dev/null)"
 	json_add_string log "$(read_logs)"
-	json_add_string service_log "$(logread -e 'xboxdownload_openwrt: ' 2>/dev/null |
-		grep -vE 'xboxdownload_openwrt: (HTTP 302 |LOG RESET$)' | tail -n 32)"
+	json_add_string service_log "$(read_service_log)"
 	add_runtime_stats "$service" "$instance"
+	add_runtime_listeners "$service"
 	json_dump
 }
 
@@ -172,7 +243,7 @@ apply_service_state() {
 
 configure_settings() {
 	local validation previous previous_enabled extra key type apply_error rollback_error detail pause_supplied=0 client_supplied=0
-	local remaining removed
+	local remaining removed previous_run diagnostic_run=''
 	load_settings
 	previous_enabled=$enabled
 	json_get_vars extra
@@ -229,6 +300,7 @@ configure_settings() {
 		result save
 		return
 	fi
+	previous_run=$(cat "$RUNDIR/diagnostic-current" 2>/dev/null)
 	if apply_service_state "$enabled"; then
 		result ''
 		return
@@ -236,15 +308,25 @@ configure_settings() {
 
 	apply_error=stop
 	if [ "$enabled" = 1 ] && ! all_devices_paused; then
-		case "$(cat "$RUNDIR/error" 2>/dev/null)" in
+		diagnostic_run=$(cat "$RUNDIR/diagnostic-current" 2>/dev/null)
+		[ "$diagnostic_run" != "$previous_run" ] || diagnostic_run=
+		detail=$(cat "$RUNDIR/error" 2>/dev/null)
+		if [ -n "$diagnostic_run" ] && [ -z "$detail" ]; then
+			log_failed_start "$diagnostic_run" 'Service did not become ready while applying the configuration'
+		fi
+		case "$detail" in
 			'Could not forward ordinary DNS queries') apply_error=dns_upstream ;;
+			'Could not verify device DNS profiles') apply_error=dns_profile ;;
 			'LAN IPv6 unavailable') apply_error=lan_ipv6 ;;
 			"$HTTP_HEALTH_ERROR") apply_error=http_redirect ;;
+			'DNS listener port '*' is in use'|'HTTP listener port '*' is in use'|'No free device DNS listener port'|\
+			'Could not start or verify DNS on port '*|'Could not start or verify HTTP on port '*) apply_error=$detail ;;
 			*) apply_error=start ;;
 		esac
 	fi
 	if printf '%s\n' "$previous" | uci -q import xboxdownload_openwrt &&
 		uci -q commit xboxdownload_openwrt && apply_service_state "$previous_enabled"; then
+		[ -z "$diagnostic_run" ] || diagnostic_log "$diagnostic_run" event 'Previous configuration restored after the failed apply'
 		result "$apply_error"
 		return
 	fi
@@ -256,7 +338,7 @@ configure_settings() {
 		detail='Could not restore previous settings or verify rule removal'
 	fi
 	mkdir -p "$RUNDIR" && printf '%s\n' "$detail" > "$RUNDIR/error"
-	logger -t xboxdownload_openwrt "$detail"
+	diagnostic_log "$diagnostic_run" event "$detail"
 	result "$rollback_error"
 }
 
@@ -329,8 +411,13 @@ validate_backup() (
 	[ "${#settings}" -le 16384 ] && json_load "$settings" || { result invalid; return; }
 	load_settings
 	paused_devices=
+	# validate_settings reads the port defaults for backups created before ports were configurable.
+	# shellcheck disable=SC2034
+	local dns_port=$DNS_PORT http_port=$HTTP_PORT
 	for key in client main_ip legacy_ip $EXTRA_KEYS; do
-		if [ "$key" = paused_devices ] && ! json_get_type type "$key"; then continue; fi
+		case "$key" in
+			paused_devices|dns_port|http_port) json_get_type type "$key" || continue ;;
+		esac
 		json_get_type type "$key" && [ "$type" = string ] || { result invalid; return; }
 		json_get_var "$key" "$key"
 	done
@@ -593,7 +680,7 @@ probe() {
 }
 
 case "$1:$2" in
-	list:) echo '{"status":{},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
+	list:) echo '{"status":{},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
 	call:status) status ;;
 	call:clear_logs) clear_logs ;;
 	call:update_check|call:update_status) exec "$DATA/update" "${2#update_}" ;;
@@ -607,7 +694,7 @@ case "$1:$2" in
 		json_load "$request" || { result invalid; exit; }
 		configure "$request"
 		;;
-	call:configure_status|call:validate_addresses|call:validate_backup|call:probe|call:import_nodes)
+	call:configure_status|call:validate_addresses|call:validate_backup|call:probe|call:import_nodes|call:export_diagnostic_log)
 		json_load "$(cat)" || { result invalid; exit; }
 		"$2"
 		;;
