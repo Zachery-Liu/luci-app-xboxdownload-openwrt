@@ -1,0 +1,41 @@
+name: 故障反馈
+description: 报告安装、升级、服务启动、节点测速或 Xbox 下载的问题。
+body:
+  - type: input
+    id: versions
+    attributes:
+      label: 固件和插件版本
+      description: 固件版本可在 LuCI「状态 → 概览」查看，插件版本可在「Xbox 下载助手 → 关于」查看。
+      placeholder: 例如 iStoreOS 25.12.6，Xbox 下载助手 1.3.2
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: 问题类别
+      options:
+        - 安装或升级
+        - 服务启动或运行
+        - 节点测速
+        - Xbox 下载
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 怎么复现？实际看到什么？
+      description: 请写明操作步骤和实际结果。如果界面有报错，请贴出原文。
+      placeholder: 例如在「服务」页点击「启动服务」，提示 DNS 监听端口 15353 已被占用。
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 日志或截图
+      description: |
+        - 服务启动失败时，在「日志 → 插件日志」选择「最近一次启动失败」，点击「导出诊断日志」，上传 TXT 或贴出相关几行。
+        - 节点测速失败时，请附上包含「结果」列的截图，有条件的话也附上「测默认节点」的结果。
+        - 上传前请遮盖 MAC 地址、访问令牌和带授权参数的下载链接等敏感信息。
+    validations:
+      required: false
