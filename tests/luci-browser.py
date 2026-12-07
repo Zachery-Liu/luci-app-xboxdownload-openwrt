@@ -76,7 +76,8 @@ def configure_reply(state, call, requests):
         data = state.copy()
     elif method == 'update_status':
         data = {'current': '1.2.0-r0', 'phase': 'idle', 'installed_at': 1700000000,
-                'checked_at': state.get('_checked_at'), 'package_format': state.get('_package_format', 'apk')}
+                'checked_at': state.get('_checked_at'), 'package_format': state.get('_package_format', 'apk'),
+                'istore_managed': state.get('_istore_managed', False)}
         if state.get('_updates'):
             stages = state['_update_stages']
             phase = stages.pop(0) if stages else state.get('_update_outcome', 'done')
@@ -374,6 +375,7 @@ def check_about(browser, theme):
     expect(about.get_by_text('1.2.0-r0', exact=True)).to_be_visible()
     expect(about.get_by_text('本机固件使用 opkg', exact=False)).to_be_hidden()
     expect(about.get_by_role('link', name='前往下载')).to_be_hidden()
+    expect(about.get_by_role('link', name='切换到 GitHub 版')).to_be_hidden()
     expect(timestamps.nth(0)).to_have_attribute('datetime', '2023-11-14T22:13:20.000Z')
     expect(timestamps.nth(1)).to_have_text('从未检查')
     expect(logs).to_be_hidden()
@@ -472,6 +474,32 @@ def check_ipk_about(browser, theme):
     expect(about.get_by_text('更新完成，请刷新页面加载新版本。')).to_be_visible()
     assert state['_updates'] == ['1.2.1-r0']
     page.close()
+
+
+def check_istore_about(browser, theme):
+    store_url = 'http://luci.test/cgi-bin/luci/admin/store'
+    for package_format in ('apk', 'ipk'):
+        state = dict(initial, _package_format=package_format, _istore_managed=True)
+        page = browser.new_page()
+        serve_luci(page, theme, state, [], [])
+        page.route(store_url, lambda route: route.fulfill(body='iStore'))
+        page.goto(base_url + '/about')
+        about = page.locator('.xb-about')
+        expect(about.get_by_text('在 iStore 中查看', exact=True)).to_be_visible()
+        expect(about.get_by_text('最近检查时间', exact=True)).to_be_hidden()
+        expect(about.get_by_text('从未检查', exact=True)).to_be_hidden()
+        expect(about.get_by_text('上次更新时间', exact=True)).to_be_visible()
+        expect(about.get_by_role('button', name='安装更新')).to_be_hidden()
+        expect(about.get_by_role('button', name='检查更新')).to_be_hidden()
+        expect(about.get_by_role('link', name='前往下载')).to_be_hidden()
+        migration = about.get_by_role('link', name='切换到 GitHub 版')
+        expect(migration).to_be_visible()
+        expect(migration).to_have_attribute('href', 'https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/'
+                                            '%E4%BB%8E-iStore-%E5%88%87%E6%8D%A2%E5%88%B0-GitHub-%E7%89%88')
+        about.get_by_role('button', name='在 iStore 中查看更新', exact=True).click()
+        expect(page).to_have_url(store_url)
+        assert '_checked_at' not in state and '_updates' not in state
+        page.close()
 
 
 def check_device_address_change(browser, theme):
@@ -775,6 +803,8 @@ with sync_playwright() as playwright:
     print('PASS: About shows update times and release notes directly, confirms upgrades and reconnects during installation')
     check_ipk_about(browser, bootstrap)
     print('PASS: IPK About starts updates through RPC and offers a download fallback')
+    check_istore_about(browser, bootstrap)
+    print('PASS: iStore-managed APK and IPK redirect update checks without calling GitHub or the installer')
     backup = check_config_backup(browser, bootstrap)
     print('PASS: backup validates and restores through the LuCI draft')
     check_cross_subnet_backup(browser, bootstrap, backup)

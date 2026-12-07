@@ -148,6 +148,13 @@ start() {
 	rpc update_start "$(printf '{"version":"%s"}' "$version")" | grep -Eq '"error": *""'
 }
 
+mkdir -p "$root/lib/apk/meta"
+printf '{}\n' > "$root/lib/apk/meta/xboxdownload.json"
+rpc update_status | grep -Eq '"istore_managed": *true'
+rpc update_check | grep -Eq '"error": *"istore"'
+rpc update_start "$(printf '{"version":"%s"}' "$version")" | grep -Eq '"error": *"istore"'
+rm "$root/lib/apk/meta/xboxdownload.json"
+
 release "$unsigned" "$(printf '%064d' 0)"
 check_response=$(rpc update_check)
 printf '%s\n' "$check_response" | grep -Eq '"available": *true'

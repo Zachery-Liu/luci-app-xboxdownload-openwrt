@@ -20,6 +20,7 @@ const errors = {
 	network: '无法连接 GitHub 检查更新，请稍后再试。',
 	metadata: '发布信息或安装包版本有误，请查看发布页。',
 	version: '无法读取当前安装版本，请检查插件的安装状态。',
+	istore: '此插件由 iStore 管理，请前往 iStore 更新。',
 	no_ipk: '最新正式版暂未提供 IPK，请在下载页查看可用版本。',
 	no_ipk_signature: '最新正式版的 IPK 暂未提供项目签名，请在下载页查看可用版本。',
 	storage: '路由器无法为更新创建临时文件，请检查可用空间。',
@@ -144,6 +145,8 @@ return baseclass.extend({
 		const latest = E('span', {}, '点击检查更新');
 		const installedAt = E('time', {}, '读取中…');
 		const checkedAt = E('time', {}, '读取中…');
+		const checkedAtLabel = E('dt', {}, '最近检查时间');
+		const checkedAtValue = E('dd', {}, checkedAt);
 		const message = E('p', { role: 'status', 'aria-live': 'polite', hidden: true });
 		const check = button('检查更新', 'action');
 		const install = button('安装更新', 'apply');
@@ -151,8 +154,14 @@ return baseclass.extend({
 		const download = link(downloads, '前往下载');
 		download.className = 'cbi-button cbi-button-action';
 		download.hidden = true;
+		const switchToGitHub = link(project + '/wiki/' + encodeURIComponent('从-iStore-切换到-GitHub-版'),
+			'切换到 GitHub 版');
+		switchToGitHub.className = 'cbi-button cbi-button-neutral';
+		switchToGitHub.hidden = true;
 		const ipkNote = E('p', { class: 'xb-update-note', hidden: true },
 			'本机固件使用 opkg 包管理器。建议优先使用新版 OpenWrt。');
+		const istoreNote = E('p', { class: 'xb-update-note', hidden: true },
+			'此插件由 iStore 管理。可在商店的「已安装」页查看更新。');
 		const reload = button('刷新页面', 'action');
 		const logToggle = button('查看本次日志', 'neutral');
 		const { panel: logs, textarea: output } = await renderLog();
@@ -180,15 +189,15 @@ return baseclass.extend({
 					E('dt', {}, '当前版本'), E('dd', {}, current),
 					E('dt', {}, '最新版本'), E('dd', {}, latest),
 					E('dt', {}, '上次更新时间'), E('dd', {}, installedAt),
-					E('dt', {}, '最近检查时间'), E('dd', {}, checkedAt)
+					checkedAtLabel, checkedAtValue
 				]),
-				E('div', { class: 'xb-row xb-update-actions' }, [check, install, download, reload, logToggle]),
-				ipkNote, message
+				E('div', { class: 'xb-row xb-update-actions' }, [check, install, download, switchToGitHub, reload, logToggle]),
+				istoreNote, ipkNote, message
 			]),
 			logs, releaseNotes
 		]);
 		let release, busy = false, tracking = false, timer, failures = 0;
-		let isIpk = false;
+		let isIpk = false, istoreManaged = false;
 		let requiresReload = false;
 		let hasFailureLog = false, showFailureLog = false;
 
@@ -199,9 +208,17 @@ return baseclass.extend({
 
 		function updateControls() {
 			check.disabled = busy || tracking || requiresReload;
-			install.hidden = !writable || !release?.available || requiresReload;
+			check.textContent = istoreManaged ? '在 iStore 中查看更新' : '检查更新';
+			install.hidden = istoreManaged || !writable || !release?.available || requiresReload;
 			install.disabled = busy || tracking;
-			download.hidden = ipkNote.hidden = !isIpk;
+			download.hidden = ipkNote.hidden = istoreManaged || !isIpk;
+			istoreNote.hidden = !istoreManaged;
+			switchToGitHub.hidden = !istoreManaged;
+			checkedAtLabel.hidden = checkedAtValue.hidden = istoreManaged;
+			if (istoreManaged) {
+				latest.textContent = '在 iStore 中查看';
+				releaseNotes.hidden = true;
+			}
 			download.href = isIpk && release?.asset
 				? downloads + '/download/' + encodeURIComponent(release.tag) + '/' + encodeURIComponent(release.asset)
 				: downloads;
@@ -219,6 +236,7 @@ return baseclass.extend({
 			try {
 				const state = await updateStatus();
 				isIpk = state.package_format === 'ipk';
+				istoreManaged = state.istore_managed === true;
 				const wasTracking = tracking;
 				current.textContent = state.current || '无法读取';
 				showTime(installedAt, state.installed_at, '暂无记录');
@@ -257,6 +275,10 @@ return baseclass.extend({
 		}
 
 		check.addEventListener('click', async () => {
+			if (istoreManaged) {
+				openIStore();
+				return;
+			}
 			busy = true;
 			release = null;
 			latest.textContent = '检查中…';
@@ -268,6 +290,11 @@ return baseclass.extend({
 				isIpk = result.package_format === 'ipk';
 				current.textContent = result.current || '无法读取';
 				if (result.checked_at) showTime(checkedAt, result.checked_at, '从未检查');
+				if (result.error === 'istore') {
+					istoreManaged = true;
+					openIStore();
+					return;
+				}
 				if (result.error) throw new Error(result.error);
 				release = result;
 				latest.replaceChildren(link(project + '/releases/tag/' + encodeURIComponent(result.tag), result.latest));
@@ -290,6 +317,10 @@ return baseclass.extend({
 			return !reason;
 		}
 
+		function openIStore() {
+			if (canInstall()) location.assign(L.url('admin', 'store'));
+		}
+
 		install.addEventListener('click', () => {
 			if (!canInstall()) return;
 			const target = release.latest;
@@ -308,6 +339,7 @@ return baseclass.extend({
 				try {
 					const result = await startUpdate(target);
 					if (result.error) {
+						if (result.error === 'istore') istoreManaged = true;
 						tracking = false;
 						showMessage(errors[result.error] || '无法开始更新，请重试。');
 						return;

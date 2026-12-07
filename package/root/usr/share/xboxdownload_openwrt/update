@@ -9,7 +9,11 @@ state="$RUNDIR/update.state"
 update_log="$RUNDIR/update.log"
 keys_dir="$DATA/release-keys"
 package_format=apk
-[ "$(cat "$DATA/package-format" 2>/dev/null)" != ipk ] || package_format=ipk
+istore_meta=/lib/apk/meta/xboxdownload.json
+if [ "$(cat "$DATA/package-format" 2>/dev/null)" = ipk ]; then
+	package_format=ipk
+	istore_meta=/usr/lib/opkg/meta/xboxdownload.json
+fi
 max_bytes=2097152
 umask 077
 
@@ -113,6 +117,7 @@ reply() {
 
 check() (
 	current=$(installed_version)
+	[ ! -f "$istore_meta" ] || { reply istore; return; }
 	valid_version "$current" || { reply version; return; }
 	work=$(mktemp -d /tmp/xboxdownload-release.XXXXXX) || { reply storage; return; }
 	trap 'rm -rf "$work"' EXIT
@@ -162,6 +167,7 @@ status() (
 	json_init
 	json_add_string current "$(installed_version)"
 	json_add_string package_format "$package_format"
+	if [ -f "$istore_meta" ]; then json_add_boolean istore_managed 1; fi
 	json_add_string installed_at "$(cat "$UPDATE_HISTORY/installed-at" 2>/dev/null)"
 	json_add_string checked_at "$(cat "$UPDATE_HISTORY/checked-at" 2>/dev/null)"
 	json_add_string phase "$phase"
@@ -173,6 +179,7 @@ status() (
 
 start() (
 	target=$1
+	[ ! -f "$istore_meta" ] || { reply istore; return; }
 	valid_version "$target" || { reply invalid; return; }
 	flock -n -x 8 || { reply busy; return; }
 	mkdir -p "$RUNDIR" && : > "$update_log" && publish_state checking || { reply storage; return; }
@@ -236,6 +243,7 @@ worker() (
 		')
 		[ "$fields" = "$name $target noarch" ] || { publish_state failed metadata; return; }
 	fi
+	[ ! -f "$istore_meta" ] || { publish_state failed istore; return; }
 	publish_state installing || return
 	if [ "$package_format" = ipk ]; then
 		opkg update >> "$update_log" 2>&1 || { publish_state failed feeds; return; }
