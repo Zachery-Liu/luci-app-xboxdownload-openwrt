@@ -61,7 +61,7 @@ sh "$installer"
 - [手动安装签名版](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/快速开始#手动安装签名版) · 下载附件、校验和验签
 - [更新和卸载](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/快速开始#7-升级与卸载) · GitHub 签名版可在「关于」页更新，iStore 管理的版本在 iStore 更新
 - [故障排查](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/状态与故障排查) · 启动失败、端口冲突、DNS 和日志
-- [编译进固件](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/参与贡献#编译进-openwrt-固件) · 从源码 feed 把插件内置到 OpenWrt 或兼容的 LEDE 固件
+- [编译进固件](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/编译进固件) · 从源码 feed 把插件内置到 OpenWrt 或兼容的 LEDE 固件
 
 ## 界面预览
 
