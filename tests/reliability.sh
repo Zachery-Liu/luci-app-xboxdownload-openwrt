@@ -284,9 +284,17 @@ managed_pid() {
 	ubus_rpc call service list '{"name":"xboxdownload_openwrt"}' |
 		python3 -c 'import json, sys; print(json.load(sys.stdin)["xboxdownload_openwrt"]["instances"]["service"].get("pid", ""))'
 }
+chmod 0700 "$run"
+printf '192.0.2.9\n' > "$run/lan-address"
 run_init start
 instance=$(cat "$run/instance")
 wait_value "$run/ready" "$instance"
+[ "$(stat -c %a "$run")" = 711 ]
+chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call status | python3 -c '
+import json, sys
+status = json.load(sys.stdin)
+assert status["router"] == "192.0.2.1" and status["previous_router"] == "192.0.2.9", status
+'
 respawns_before=$(cat "$run/stat-respawn" 2>/dev/null || printf 0)
 pid=$(managed_pid)
 [ "$pid" -gt 1 ]
@@ -311,6 +319,49 @@ run_init stop
 assert_rules_removed
 echo 'PASS: real procd starts, respawns after SIGKILL, reloads, and stops the installed init service'
 
+chroot "$root" nft -f - <<'EOF'
+table inet test_dns_redirect {
+	chain unrelated {
+		type nat hook prerouting priority -150; policy accept;
+		iifname "wan-test" udp dport 53 redirect to :53
+		tcp dport 80 redirect to :8080
+	}
+	chain dns_entry {
+		type nat hook prerouting priority -130; policy accept;
+		jump dns_rules
+	}
+	chain dns_rules {
+		meta l4proto { tcp, udp } th dport 53 redirect to :53
+	}
+}
+EOF
+run_init start
+wait_value "$run/ready" "$(cat "$run/instance")"
+chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call status | python3 -c '
+import json, sys
+status = json.load(sys.stdin)
+assert status.get("dns_nat_conflict") == {"chain": "inet test_dns_redirect / dns_entry", "priority": -130, "plugin_priority": -110}, status
+'
+chroot "$root" uci set xboxdownload_openwrt.main.dns_nat_priority=-135
+chroot "$root" uci commit xboxdownload_openwrt
+run_init reload
+wait_value "$run/ready" "$(cat "$run/instance")"
+chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call status | python3 -c '
+import json, sys
+assert "dns_nat_conflict" not in json.load(sys.stdin)
+'
+chroot "$root" nft -y list chain ip xboxdownload_openwrt select_xbox | grep -Fq 'priority -135;'
+run_init stop
+chroot "$root" uci set xboxdownload_openwrt.main.dns_nat_priority=-10000
+chroot "$root" uci commit xboxdownload_openwrt
+run_init start || true
+grep -Fxq 'Invalid settings: dns_nat_priority' "$run/error"
+assert_rules_removed
+chroot "$root" uci set xboxdownload_openwrt.main.dns_nat_priority=-110
+chroot "$root" uci commit xboxdownload_openwrt
+chroot "$root" nft delete table inet test_dns_redirect
+echo 'PASS: routing notices use the live DNS NAT priority and the advanced option is validated'
+
 chroot "$root" /usr/sbin/dnsmasq -k -C /dev/null --no-resolv --bind-interfaces \
 	--listen-address=127.0.0.1 --port=25354 --host-record=occupied.test,192.0.2.9 &
 occupied_dns=$!
@@ -324,6 +375,35 @@ ss -H -ltn 'sport = :25354' | grep -q ':25354'
 diagnostic_export() {
 	printf '{"scope":"%s"}\n' "$1" | chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call export_diagnostic_log
 }
+
+nft_path=$(chroot "$root" sh -c 'command -v nft')
+mv "$root$nft_path" "$root$nft_path.real"
+cat > "$root$nft_path" <<'EOF'
+#!/bin/sh
+if [ "$1" = -c ] && [ "${3##*/}" = "$(cat /tmp/rejected-nft-rules)" ]; then
+	printf '%s\n' 'Error: nftables fixture rejected the rule' 'Kernel diagnostic: requested feature unavailable' >&2
+	exit 1
+fi
+[ "$1" != -f ] || touch /tmp/nft-rules-applied
+exec "$0.real" "$@"
+EOF
+chmod +x "$root$nft_path"
+nft add table ip xbox_test_unrelated
+nft add chain ip xbox_test_unrelated sentinel
+for rules in rules.nft bypass.nft; do
+	printf '%s\n' "$rules" > "$root/tmp/rejected-nft-rules"
+	run_init start || true
+	grep -Fxq "Invalid nftables rules ($rules)" "$run/error"
+	grep -Fxq 'Error: nftables fixture rejected the rule' "$run/error"
+	grep -Fxq 'Kernel diagnostic: requested feature unavailable' "$run/error"
+	diagnostic_export failed | grep -Fq 'Kernel diagnostic: requested feature unavailable'
+	test ! -e "$root/tmp/nft-rules-applied"
+	assert_rules_removed
+	nft list chain ip xbox_test_unrelated sentinel >/dev/null
+done
+mv "$root$nft_path.real" "$root$nft_path"
+nft delete table ip xbox_test_unrelated
+echo 'PASS: both nftables prechecks keep kernel errors in startup diagnostics and leave other rules untouched'
 
 chroot "$root" uci batch <<'EOF'
 set xboxdownload_openwrt.main.dns_port=25354

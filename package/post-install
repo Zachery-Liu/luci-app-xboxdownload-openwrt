@@ -57,30 +57,54 @@ refresh_rpcd() {
 	/etc/init.d/rpcd restart && wait_for_rpc_status "$previous"
 }
 
-exec 6>"$CONFIG_LOCK" || exit 1
-flock -x 6 || exit 1
+install_error() {
+	printf '%s\n' "$1" >&2
+	logger -t xboxdownload_openwrt "$1"
+	exit 1
+}
+
+command exec 6>"$CONFIG_LOCK" || install_error 'Could not open the Xbox Download configuration lock.'
+flock -x 6 || install_error 'Could not acquire the Xbox Download configuration lock.'
 backup="$RUNDIR/legacy.uci"
 status=0
 if [ -x /etc/init.d/xboxdownload_openwrt ]; then
 	if [ -s "$backup" ]; then
 		legacy='xbox''accel'
-		sed "s/^package $legacy$/package xboxdownload_openwrt/;s/^config $legacy /config xboxdownload_openwrt /" "$backup" |
-			uci -q import xboxdownload_openwrt && uci -q commit xboxdownload_openwrt || exit 1
+		legacy_config=$(sed "s/^package $legacy$/package xboxdownload_openwrt/;s/^config $legacy /config xboxdownload_openwrt /" "$backup") &&
+			printf '%s\n' "$legacy_config" | uci -q import xboxdownload_openwrt &&
+			uci -q get xboxdownload_openwrt.main >/dev/null && uci -q commit xboxdownload_openwrt ||
+			install_error "Could not migrate the Xbox Download configuration. The backup remains at $backup."
 		rm -f "$backup" "/etc/config/$legacy"
 	fi
-	chown root:root /etc/config/xboxdownload_openwrt || exit 1
-	/etc/init.d/xboxdownload_openwrt enable || status=1
+	uci -q get xboxdownload_openwrt.main >/dev/null ||
+		install_error 'Could not read the main section of the Xbox Download UCI configuration.'
+	chown root:root /etc/config/xboxdownload_openwrt ||
+		install_error 'Could not set ownership of the Xbox Download configuration.'
+	if ! /etc/init.d/xboxdownload_openwrt enable; then
+		message='Could not enable Xbox Download at boot.'
+		printf '%s\n' "$message" >&2
+		logger -t xboxdownload_openwrt "$message"
+		status=1
+	fi
 	if [ "$(uci -q get xboxdownload_openwrt.main.enabled)" = 1 ]; then
 		if ! restart_and_wait /etc/init.d/xboxdownload_openwrt; then
 			detail=$(cat "$RUNDIR/error" 2>/dev/null)
 			message="Xbox Download did not become ready after installation or upgrade${detail:+: $detail}"
+			case "$detail" in
+				'Invalid settings: client'|'Invalid settings: client_subnet')
+					if service_stopped; then
+						message="$message. Correct the selected device addresses in LuCI."
+					else
+						status=1
+					fi ;;
+				*) status=1 ;;
+			esac
 			printf '%s\n' "$message" >&2
 			logger -t xboxdownload_openwrt "$message"
-			status=1
 		fi
 	fi
 fi
-rm -f /tmp/luci-indexcache.*
+rm -f /tmp/luci-indexcache.* || logger -t xboxdownload_openwrt 'Could not clear the LuCI menu index cache.'
 if ! refresh_rpcd; then
 	message='Xbox Download RPC registration could not be verified after installation'
 	printf '%s\n' "$message" >&2

@@ -10,15 +10,19 @@ fi
 lab=$(mktemp -d)
 trap 'rm -rf "$lab"' EXIT
 root="$lab/root"
-mkdir "$root" "$lab/curl"
+mkdir "$root" "$lab/empty"
 tar -xzf "$OPENWRT_ROOTFS" -C "$root"
 mkdir -p "$root/dev" "$root/tmp/run" "$root/tmp/lock"
 [ -c "$root/dev/null" ] || mknod "$root/dev/null" c 1 3
 cp "$1" "$root/tmp/package.apk"
 # The offline install does not exercise the curl-dependent speed test.
 "$APK_TOOL" mkpkg --info name:curl --info version:999-r0 --info arch:noarch \
-	--files "$lab/curl" --output "$root/tmp/curl-fixture.apk"
+	--files "$lab/empty" --output "$root/tmp/curl-fixture.apk"
 chroot "$root" apk add --no-network --allow-untrusted /tmp/curl-fixture.apk /tmp/package.apk
+if chroot "$root" apk --repositories-file /dev/null info -e flock; then
+	echo 'The standalone APK pulled in the separate flock package' >&2
+	exit 1
+fi
 
 [ "$(stat -c '%u:%g %a' "$root/etc/config/xboxdownload_openwrt")" = '0:0 644' ]
 grep -Eq '^[1-9][0-9]+$' "$root/etc/xboxdownload_openwrt/installed-at"

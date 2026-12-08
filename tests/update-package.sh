@@ -3,8 +3,9 @@ set -eu
 
 : "${OPENWRT_ROOTFS:?Set OPENWRT_ROOTFS to the OpenWrt rootfs archive}"
 : "${APK_TOOL:?Set APK_TOOL to the host OpenWrt apk executable}"
-if [ "${2:-}" != isolated ]; then
-	exec unshare -n -m -p -f --kill-child sh "$0" "$1" isolated
+: "${LEGACY_APK:?Set LEGACY_APK to the published Xbox Download Helper 1.3.2 APK}"
+if [ "${1:-}" != isolated ]; then
+	exec unshare -n -m -p -f --kill-child sh "$0" isolated
 fi
 
 lab=$(mktemp -d)
@@ -18,9 +19,9 @@ cleanup() {
 trap cleanup EXIT
 source="$lab/source"
 name=luci-app-xboxdownload-openwrt
-version=999.0.0-r0
+version=1.3.3-r0
 filename="$name-$version.apk"
-mkdir -p "$root" "$lab/curl" "$source/docs/assets"
+mkdir -p "$root" "$lab/empty" "$source/docs/assets"
 tar -xzf "$OPENWRT_ROOTFS" -C "$root"
 mount -t proc proc "$root/proc"
 mkdir -p "$root/tmp/run/ubus" "$root/tmp/lock"
@@ -62,11 +63,22 @@ esac
 exec "$0.real" "$@"
 EOF
 chmod +x "$root$ubus_path"
-cp "$1" "$root/tmp/installed.apk"
+# Exercise the updater already installed on 1.3.2 devices.
+cp -R package "$source/"
+cp docs/assets/logo.svg "$source/docs/assets/"
+mkdir "$lab/release-keys"
+cp package/xboxdownload-openwrt-release.pem "$lab/release-keys/"
+"$APK_TOOL" --keys-dir "$lab/release-keys" verify "$LEGACY_APK"
+cp "$LEGACY_APK" "$root/tmp/installed.apk"
 "$APK_TOOL" mkpkg --info name:curl --info version:999-r0 --info arch:noarch \
-	--files "$lab/curl" --output "$root/tmp/curl-fixture.apk"
+	--files "$lab/empty" --output "$root/tmp/curl-fixture.apk"
 touch "$root/tmp/ubus-probe-once" "$root/tmp/ubus-status-once"
 chroot "$root" apk add --no-network --allow-untrusted /tmp/curl-fixture.apk /tmp/installed.apk
+chroot "$root" sh -c 'command -v flock' >/dev/null
+if chroot "$root" apk --repositories-file /dev/null info -e flock; then
+	echo 'The legacy fixture already has the flock package installed' >&2
+	exit 1
+fi
 [ ! -e "$root/tmp/ubus-probe-once" ]
 [ ! -e "$root/tmp/ubus-status-once" ]
 router_ubus call xboxdownload_openwrt status '{}' >/dev/null
@@ -75,8 +87,6 @@ echo 'PASS: live installation registers RPC after a temporary ubus probe failure
 chroot "$root" uci set xboxdownload_openwrt.main.log_mode=all
 chroot "$root" uci commit xboxdownload_openwrt
 
-cp -R package "$source/"
-cp docs/assets/logo.svg "$source/docs/assets/"
 fixture_key="$source/package/xboxdownload-openwrt-release.pem"
 openssl genpkey -algorithm RSA -out "$lab/key.pem" -pkeyopt rsa_keygen_bits:2048 2>"$lab/openssl.log"
 openssl pkey -in "$lab/key.pem" -pubout -out "$fixture_key"
@@ -109,9 +119,9 @@ case "$2" in
 	https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/latest/download/install-manifest.json)
 		[ -f /tmp/install-manifest.json ] || exit 22
 		cp /tmp/install-manifest.json "$output" ;;
-	https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/download/v999.0.0/luci-app-xboxdownload-openwrt-999.0.0-r0.apk)
+	https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/download/v*/luci-app-xboxdownload-openwrt-*.apk)
 		cp /tmp/remote.apk "$output" ;;
-	https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/download/v999.0.0/xboxdownload-openwrt-release.pem)
+	https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/download/v*/xboxdownload-openwrt-release.pem)
 		[ ! -f /tmp/key-source-unavailable ] || exit 28
 		cp /tmp/remote.pem "$output" ;;
 	https://cdn.jsdelivr.net/gh/Zachery-Liu/luci-app-xboxdownload-openwrt@main/package/xboxdownload-openwrt-release.pem)
@@ -128,8 +138,8 @@ rpc() {
 release() {
 	cp "$1" "$root/tmp/remote.apk"
 	size=$(wc -c < "$1")
-	printf '{"tag_name":"v999.0.0","body":"## 更新内容\\n- 修复示例","draft":false,"prerelease":false,"assets":[{"name":"%s","size":%s,"digest":"sha256:%s","state":"uploaded"},{"name":"luci-app-xboxdownload-openwrt_999.0.0-r0_all.ipk","state":"uploaded"},{"name":"xboxdownload-openwrt-release.pem","state":"uploaded"}]}\n' \
-		"$filename" "$size" "$2" > "$root/tmp/release.json"
+	printf '{"tag_name":"v%s","body":"## 更新内容\\n- 修复示例","draft":false,"prerelease":false,"assets":[{"name":"%s","size":%s,"digest":"sha256:%s","state":"uploaded"},{"name":"%s_%s_all.ipk","state":"uploaded"},{"name":"xboxdownload-openwrt-release.pem","state":"uploaded"}]}\n' \
+		"${version%-r*}" "$filename" "$size" "$2" "$name" "$version" > "$root/tmp/release.json"
 }
 
 verify_phase() {
@@ -157,6 +167,7 @@ rm "$root/lib/apk/meta/xboxdownload.json"
 
 release "$unsigned" "$(printf '%064d' 0)"
 check_response=$(rpc update_check)
+printf '%s\n' "$check_response" | grep -Eq '"current": *"1\.3\.2-r0"'
 printf '%s\n' "$check_response" | grep -Eq '"available": *true'
 printf '%s\n' "$check_response" | grep -Fq '## 更新内容\n- 修复示例'
 printf '%s\n' "$check_response" | grep -Eq '"checked_at": *"[1-9][0-9]*"'
@@ -187,11 +198,17 @@ rm "$root/tmp/ignore-rpcd-reload"
 [ ! -e "$root/tmp/ubus-status-once" ]
 [ "$(router_ubus -v list xboxdownload_openwrt | head -n 1)" != "$previous_rpc" ]
 rpc status | grep -Eq '"stats":'
-printf '%s\n' "$response" | grep -Eq '"current": *"999\.0\.0-r0"'
+printf '%s\n' "$response" | grep -Eq '"current": *"1\.3\.3-r0"'
 printf '%s\n' "$response" | grep -Fq 'Upgrading luci-app-xboxdownload-openwrt'
 printf '%s\n' "$response" | grep -Fq 'RPC registration did not refresh. Restarting rpcd.'
 [ "$(chroot "$root" uci get xboxdownload_openwrt.main.log_mode)" = all ]
 rpc update_check | grep -Eq '"available": *false'
+if chroot "$root" apk --repositories-file /dev/null info -e flock; then
+	echo 'The legacy upgrade installed a separate flock package' >&2
+	exit 1
+fi
+[ "$(chroot "$root" readlink -f /usr/bin/flock)" = /bin/busybox ]
+echo 'PASS: the published 1.3.2 updater upgrades through LuCI RPC with BusyBox flock alone'
 echo 'PASS: online update rejects bad hashes and unsigned APKs, installs a signed newer version and retains UCI settings'
 
 # A successful but ineffective reload must also be recovered during removal.
@@ -246,7 +263,7 @@ release "$lab/$filename" "$(sha256sum "$lab/$filename" | cut -d ' ' -f1)"
 fixture_ipk="$lab/${name}_${version}_all.ipk"
 printf '%s\n' 'Other package format' > "$fixture_ipk"
 openssl dgst -sha256 -sign "$lab/key.pem" -out "$fixture_ipk.sig" "$fixture_ipk"
-python3 package/release-manifest.py v999.0.0 "$lab/$filename" "$fixture_ipk" "$fixture_key" > "$root/tmp/install-manifest.json"
+python3 package/release-manifest.py "v${version%-r*}" "$lab/$filename" "$fixture_ipk" "$fixture_key" > "$root/tmp/install-manifest.json"
 touch "$root/tmp/github-api-403"
 if chroot "$root" /bin/uclient-fetch -O /tmp/api.json \
 	https://api.github.com/repos/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/latest > "$lab/api.log" 2>&1; then
@@ -276,8 +293,54 @@ grep -Fxq '  [通过] APK 项目签名' "$lab/install.log"
 grep -Fxq '[5/5] 安装 APK' "$lab/install.log"
 grep -Fxq "安装完成  $version" "$lab/install.log"
 cmp "$trusted_key" "$fixture_key"
-rpc update_status | grep -Eq '"current": *"999\.0\.0-r0"'
+rpc update_status | grep -Eq '"current": *"1\.3\.3-r0"'
 echo 'PASS: first-install script checks the pinned key and installs a verified APK without curl or an existing project key'
+rm "$root/tmp/github-api-403"
+
+# A separate signing key models the router's trusted system repository.
+mkdir -p "$lab/flock/usr/bin" "$root/tmp/feed"
+ln -s ../../bin/busybox "$lab/flock/usr/bin/flock"
+openssl genpkey -algorithm RSA -out "$lab/feed-key.pem" -pkeyopt rsa_keygen_bits:2048 2>>"$lab/openssl.log"
+openssl pkey -in "$lab/feed-key.pem" -pubout -out "$root/etc/apk/keys/test-feed.pem"
+"$APK_TOOL" mkpkg --info name:flock --info version:999-r0 --info arch:noarch \
+	--info replaces:busybox --sign-key "$lab/feed-key.pem" --files "$lab/flock" \
+	--output "$root/tmp/feed/flock-999-r0.apk"
+"$APK_TOOL" mkndx --keys-dir "$root/etc/apk/keys" --sign-key "$lab/feed-key.pem" --output "$root/tmp/feed/packages.adb" \
+	"$root/tmp/feed/flock-999-r0.apk"
+feed_list="$root/etc/apk/repositories.d/test-flock.list"
+printf '%s\n' 'file:///tmp/feed/packages.adb' > "$feed_list"
+
+chroot "$root" apk --repositories-file /dev/null --no-network del "$name"
+rm "$root/usr/bin/flock"
+chroot "$root" sh /tmp/install.sh > "$lab/install.log" 2>&1 || { cat "$lab/install.log"; exit 1; }
+grep -Fq '未找到 flock，正在从系统软件源安装' "$lab/install.log"
+grep -Fxq "安装完成  $version" "$lab/install.log"
+chroot "$root" apk --repositories-file /dev/null info -e flock
+echo 'PASS: the installer obtains flock from the system repository when the command is missing'
+
+chroot "$root" apk --repositories-file /dev/null --no-network del flock
+rm -f "$root/usr/bin/flock"
+version=1.3.4-r0
+filename="$name-$version.apk"
+sh "$source/package/build.sh" "$APK_TOOL" "$version"
+APK_SIGNING_KEY=$(cat "$lab/key.pem") sh "$source/package/sign-release.sh" "$APK_TOOL" "$source/dist/$filename"
+release "$source/dist/$filename" "$(sha256sum "$source/dist/$filename" | cut -d ' ' -f1)"
+(
+	flock -n -x 8
+	rpc update_start "$(printf '{"version":"%s"}' "$version")" | grep -Eq '"error": *"busy"'
+) 8>"$root/tmp/lock/xboxdownload_openwrt_upgrade.flock"
+printf '%s\n' 'file:///tmp/unavailable-feed/packages.adb' > "$feed_list"
+start
+verify_phase failed
+printf '%s\n' "$response" | grep -Eq '"error": *"install"'
+printf '%s\n' "$response" | grep -Fq '无法从系统软件源安装可用的 flock。'
+printf '%s\n' "$response" | grep -Eq '"current": *"1\.3\.3-r0"'
+printf '%s\n' 'file:///tmp/feed/packages.adb' > "$feed_list"
+start
+verify_phase 'done'
+printf '%s\n' "$response" | grep -Eq '"current": *"1\.3\.4-r0"'
+chroot "$root" apk --repositories-file /dev/null info -e flock
+echo 'PASS: with no flock command, the updater keeps its lock, reports a feed failure and retries successfully'
 
 cp package/post-install package/post-deinstall "$root/tmp/"
 touch "$root/tmp/ubus-probe-down"

@@ -235,6 +235,8 @@ def check_mobile_service(browser, theme):
     ipv6 = ['fd12:3456:789a:bcde:0123:4567:89ab:cdef', '2001:db8:1234:5678:9abc:def0:1111:2222', 'fe80::1']
     events = [f'Service event {number}' for number in range(1, 13)]
     state = dict(initial, lan_ipv6_dns='\n'.join(ipv6), service_log='\n'.join(events),
+                 previous_router='192.168.1.254', upstream_state='fallback',
+                 dns_nat_conflict=dict(chain='inet dnsmasq / prerouting', priority=-130, plugin_priority=-110),
                  stats=dict(dns_queries=42, http_redirects=7, uptime=62, dns_fallbacks=2, abnormal_restarts=1))
     device = hints['02:00:00:00:00:56']
     device_name = device['name']
@@ -246,6 +248,11 @@ def check_mobile_service(browser, theme):
         overview = page.locator('#cbi-xboxdownload-overview')
         settings = page.locator('#cbi-xboxdownload-settings')
         stats = page.get_by_role('region', name='运行统计')
+        notices = page.get_by_role('region', name='服务诊断提示')
+        expect(notices.locator('.alert-message.warning').get_by_role('heading')).to_have_text([
+            '检测到 DNS 接管可能冲突', '检测到路由器 LAN 地址变化', '已回退到系统 DNS', '加速服务曾异常重启'
+        ])
+        expect(notices.get_by_text('inet dnsmasq / prerouting 的优先级为 -130，插件为 -110。', exact=False)).to_be_visible()
         expect(stats.locator('dt')).to_have_text([
             'DNS 查询次数', 'HTTP 302 跳转次数', '本次服务运行时长', '加速设备', 'DNS 回退次数', '异常重启次数'
         ])

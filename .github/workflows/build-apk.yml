@@ -125,8 +125,11 @@ jobs:
             --output "$rootfs" "$IMAGEBUILDER_URL/$ROOTFS_ARCHIVE"
           printf '%s  %s\n' "$ROOTFS_SHA256" "$rootfs" | sha256sum --check
           apk_tool="$RUNNER_TEMP/${IMAGEBUILDER_ARCHIVE%.tar.zst}/staging_dir/host/bin/apk"
+          legacy_apk="$RUNNER_TEMP/luci-app-xboxdownload-openwrt-1.3.2-r0.apk"
+          curl --fail --silent --show-error --location --retry 3 --output "$legacy_apk" \
+            'https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/download/v1.3.2/luci-app-xboxdownload-openwrt-1.3.2-r0.apk'
           sudo env OPENWRT_ROOTFS="$rootfs" APK_TOOL="$apk_tool" sh tests/install-package.sh dist/*.apk
-          sudo env OPENWRT_ROOTFS="$rootfs" APK_TOOL="$apk_tool" sh tests/update-package.sh dist/*.apk
+          sudo env OPENWRT_ROOTFS="$rootfs" APK_TOOL="$apk_tool" LEGACY_APK="$legacy_apk" sh tests/update-package.sh
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/reliability.sh
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/ipv6-devices.sh
 

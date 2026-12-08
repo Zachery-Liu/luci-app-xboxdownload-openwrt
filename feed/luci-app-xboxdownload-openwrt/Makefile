@@ -20,7 +20,7 @@ define Package/$(PKG_NAME)
   TITLE:=Xbox Download Helper
   URL:=https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt
   PKGARCH:=all
-  DEPENDS:=+luci-base +dnsmasq +uhttpd +firewall4 +curl +ca-bundle +uclient-fetch +flock +!USE_APK:openssl-util
+  DEPENDS:=+luci-base +dnsmasq +uhttpd +nftables +curl +ca-bundle +uclient-fetch +flock +!USE_APK:openssl-util
 endef
 
 define Package/$(PKG_NAME)/description
