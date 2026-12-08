@@ -73,7 +73,7 @@ write_device_dns() (
 	local route=$1 port=$2 policy=$3 key value dns6=0 upstream_file=$UPSTREAM_FILE
 	if [ -n "$route" ]; then
 		read_device_route "$route"
-		upstream_file="$RUNDIR/upstream.$port"
+		upstream_file="$UPSTREAM_DIR/$port.conf"
 		[ -z "$upstream" ] || write_upstream "$upstream" "$upstream_file" || exit 1
 	fi
 	case "$policy" in
@@ -353,11 +353,14 @@ prepare_instance() {
 		printf '%s\n' "$1" > "$RUNDIR/instance"
 }
 
+prepare_runtime_directory() {
+	# dnsmasq needs to traverse the runtime directory and watch the directory containing resolv-files.
+	mkdir -p "$UPSTREAM_DIR" && chmod 0711 "$RUNDIR" && chmod 0755 "$UPSTREAM_DIR"
+}
+
 start_service() {
 	local validation token dns_ipv6='' use_default_upstream
-	# rpcd can create this directory with umask 077 before the first start.
-	# Allow dnsmasq to traverse it after dropping privileges, without listing it.
-	mkdir -p "$RUNDIR" && chmod 0711 "$RUNDIR" || { report_error 'Could not prepare the runtime directory'; return 1; }
+	prepare_runtime_directory || { report_error 'Could not prepare the runtime directory'; return 1; }
 	rm -f "$RUNDIR/error"
 	load_settings
 	[ "$enabled" = 1 ] || return 0

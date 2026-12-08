@@ -223,7 +223,7 @@ reload_profile() {
 	local port=$1 target=$2 pid
 	current_instance || return 1
 	pid=$(cat "$RUNDIR/dnsmasq.$port.pid" 2>/dev/null) || return 1
-	write_upstream "$target" "$RUNDIR/upstream.$port" && kill -HUP "$pid" 2>/dev/null
+	write_upstream "$target" "$UPSTREAM_DIR/$port.conf" && kill -HUP "$pid" 2>/dev/null
 }
 
 check_dns_profile() {
@@ -255,7 +255,7 @@ check_dns_profile() {
 					[ "$target" != "$lan_ip" ] && forwarding_ready "$target" || return 1
 				fi
 			fi
-		previous=$(cat "$RUNDIR/upstream.$port" 2>/dev/null)
+		previous=$(cat "$UPSTREAM_DIR/$port.conf" 2>/dev/null)
 		if [ "$previous" != "nameserver $target" ]; then
 				profile_error='could not reload the upstream resolver'
 				with_service_lock reload_profile "$port" "$target" || return 1

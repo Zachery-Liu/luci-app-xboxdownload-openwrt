@@ -372,6 +372,7 @@ set -e
 . /lib/functions.sh
 . /etc/init.d/xboxdownload_openwrt
 load_settings
+prepare_runtime_directory
 mode=redirect
 enabled=1
 lan_dev=br-xbtest

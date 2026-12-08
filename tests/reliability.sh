@@ -33,6 +33,7 @@ chroot "$root" sh -ec '
 	. /lib/functions.sh
 	. /etc/init.d/xboxdownload_openwrt
 	load_settings
+	prepare_runtime_directory
 	lan_ip=192.0.2.1
 	lan_dev=lo
 	client=192.0.2.2
@@ -318,6 +319,58 @@ wait_value "$run/ready" "$instance"
 run_init stop
 assert_rules_removed
 echo 'PASS: real procd starts, respawns after SIGKILL, reloads, and stops the installed init service'
+
+# Recreate the old layout left on disk by v1.3.3 and enable both custom upstreams.
+mv "$run/upstreams" "$lab/previous-upstreams"
+chmod 0711 "$run"
+printf 'nameserver 192.0.2.99\n' > "$run/upstreams.conf"
+chroot "$root" uci batch <<'EOF'
+set xboxdownload_openwrt.main.upstream=192.0.2.1
+set xboxdownload_openwrt.main.device_routes=192.0.2.2/0/192.0.2.1////////
+commit xboxdownload_openwrt
+EOF
+run_init start
+wait_value "$run/ready" "$(cat "$run/instance")"
+device_port=$(awk '$2 == "192.0.2.2" { print $1 }' "$run/dns-profiles")
+[ -n "$device_port" ]
+[ "$(query ordinary.test)" = 93.184.216.10 ]
+[ "$(dig +short +tries=1 +time=2 @127.0.0.1 -p "$device_port" ordinary.test)" = 93.184.216.10 ]
+python3 - "$root" "$device_port" <<'PY'
+import ctypes
+import os
+from pathlib import Path
+import sys
+
+libc = ctypes.CDLL(None, use_errno=True)
+os.chroot(sys.argv[1])
+os.chdir("/")
+os.setgroups([])
+os.setgid(65534)
+os.setuid(65534)
+
+# dnsmasq with inotify support watches the parent of each resolv-file after dropping privileges.
+fd = libc.inotify_init1(0)
+assert fd >= 0, os.strerror(ctypes.get_errno())
+run = Path("/var/run/xboxdownload_openwrt")
+for config in ("dnsmasq.conf", f"dnsmasq.{sys.argv[2]}.conf"):
+    resolvers = [line.split("=", 1)[1] for line in (run / config).read_text().splitlines()
+                 if line.startswith("resolv-file=")]
+    assert len(resolvers) == 1, (config, resolvers)
+    path = Path(resolvers[0])
+    assert path.read_text() == "nameserver 192.0.2.1\n", path
+    assert libc.inotify_add_watch(fd, os.fsencode(path.parent), 0x80) >= 0, (
+        path, os.strerror(ctypes.get_errno())
+    )
+os.close(fd)
+PY
+run_init stop
+assert_rules_removed
+chroot "$root" uci batch <<'EOF'
+delete xboxdownload_openwrt.main.upstream
+delete xboxdownload_openwrt.main.device_routes
+commit xboxdownload_openwrt
+EOF
+echo 'PASS: retained upstream settings produce readable and watchable default and device resolver files'
 
 chroot "$root" nft -f - <<'EOF'
 table inet test_dns_redirect {

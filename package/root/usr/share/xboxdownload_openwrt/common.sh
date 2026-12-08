@@ -22,7 +22,8 @@ CONFIG_LOCK=/var/lock/xboxdownload_openwrt_config.flock
 # shellcheck disable=SC2034
 UPGRADE_LOCK=/var/lock/xboxdownload_openwrt_upgrade.flock
 SERVICE_START_TIMEOUT=25
-UPSTREAM_FILE="$RUNDIR/upstreams.conf"
+UPSTREAM_DIR="$RUNDIR/upstreams"
+UPSTREAM_FILE="$UPSTREAM_DIR/default.conf"
 UPSTREAM_STATE="$RUNDIR/upstream-state"
 # Shared by the init script and supervisor.
 # shellcheck disable=SC2034
