@@ -3,11 +3,11 @@ set -eu
 
 : "${OPENWRT_ROOTFS:?Set OPENWRT_ROOTFS to the OpenWrt 24.10 rootfs archive}"
 : "${IPK_TOOL:?Set IPK_TOOL to OpenWrt ipkg-build}"
-[ "${3:-}" = isolated ] || exec unshare -n sh "$0" "$1" "$2" isolated
+[ "${3:-}" = isolated ] || exec unshare -n -m -p -f --kill-child sh "$0" "$1" "$2" isolated
 
 lab=$(mktemp -d)
-trap 'rm -rf "$lab"' EXIT
 root="$lab/root"
+trap 'umount "$root/proc" 2>/dev/null || true; rm -rf "$lab"' EXIT
 name=luci-app-xboxdownload-openwrt
 key=xboxdownload-openwrt-release.pem
 asset=${2##*/}
@@ -15,6 +15,7 @@ version=${asset#"${name}_"}
 version=${version%_all.ipk}
 mkdir "$root"
 tar -xzf "$OPENWRT_ROOTFS" -C "$root"
+mount -t proc proc "$root/proc"
 mkdir -p "$root/dev" "$root/tmp/run" "$root/tmp/lock" "$root/tmp/feed"
 [ -c "$root/dev/null" ] || mknod "$root/dev/null" c 1 3
 [ -c "$root/dev/urandom" ] || mknod "$root/dev/urandom" c 1 9
@@ -291,14 +292,28 @@ chroot "$root" opkg install flock > "$lab/flock.log" 2>&1 ||
 chroot "$root" opkg status flock | grep -Eq '^Status: .* installed$'
 chroot "$root" opkg status "$name" | grep -Eq '^Status: .* unpacked$'
 cp "$lab/saved-config" "$config"
+cat >> "$root/lib/functions/network.sh" <<'EOF'
+network_get_ipaddr() { export "$1=192.0.2.1"; }
+network_get_device() { export "$1=lo"; }
+network_get_subnets() { export "$1=192.0.2.1/24"; }
+EOF
+chroot "$root" uci batch <<'EOF'
+set xboxdownload_openwrt.main.enabled=1
+set xboxdownload_openwrt.main.client=
+commit xboxdownload_openwrt
+EOF
 chroot "$root" sh /tmp/install.sh > "$lab/recovery.log" 2>&1 || { cat "$lab/recovery.log"; exit 1; }
 grep -Fq "版本 $version 已解包，正在重新配置" "$lab/recovery.log"
+grep -Fq 'Invalid settings: client. Correct the selected device addresses in LuCI.' "$lab/recovery.log"
 grep -Fq "安装完成  $version" "$lab/recovery.log"
 chroot "$root" opkg status "$name" | grep -Eq '^Status: .* installed$'
+reply=$(rpc status </dev/null)
+[ "$(field running)" = false ]
+[ "$(field error)" = 'Invalid settings: client' ]
 if chroot "$root" opkg status firewall4 | grep -Eq '^Status: .* installed$'; then
 	echo 'The IPK brought firewall4 back into the legacy firewall fixture' >&2
 	exit 1
 fi
 grep -Fxq 'Legacy firewall fixture' "$root/etc/init.d/firewall"
 chroot "$root" opkg remove "$name"
-echo 'PASS: IPK recovery waits for dependencies and preserves the legacy firewall in a mixed nftables environment'
+echo 'PASS: IPK recovery waits for dependencies and leaves invalid devices editable in LuCI without replacing the legacy firewall'

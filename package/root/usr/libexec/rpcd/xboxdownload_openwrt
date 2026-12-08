@@ -156,8 +156,22 @@ add_runtime_listeners() {
 	json_close_array
 }
 
+add_dns_nat_conflict() {
+	local chain priority plugin_priority
+	IFS="$(printf '\t')" read -r chain priority plugin_priority <<-EOF
+	$(LC_ALL=C nft -t -y -nn list ruleset 2>/dev/null | LC_ALL=C awk -v lan="$lan_dev" -f "$DATA/dns-nat-conflicts.awk")
+	EOF
+	[ -n "$chain" ] || return 0
+	json_add_object dns_nat_conflict
+	json_add_string chain "$chain"
+	json_add_int priority "$priority"
+	json_add_int plugin_priority "$plugin_priority"
+	json_close_object
+}
+
 status() {
 	local key value routes wan6_state lan_ipv6_dns= advertised_dns= ipv6_block_active=0 ipv6_dns_active=0 instance
+	local saved_router previous_router
 	load_settings
 	lan_ip=
 	lan_dev=
@@ -208,6 +222,11 @@ status() {
 	json_add_string lan_advertised_dns "$advertised_dns"
 	json_add_string upstream_state "$(cat "$UPSTREAM_STATE" 2>/dev/null)"
 	json_add_string router "$lan_ip"
+	if [ "$enabled" = 1 ] && [ -n "$lan_ip" ] && [ -r "$RUNDIR/lan-address" ] &&
+		read -r saved_router previous_router < "$RUNDIR/lan-address"; then
+		[ "$saved_router" = "$lan_ip" ] || previous_router=$saved_router
+		[ -z "$previous_router" ] || json_add_string previous_router "$previous_router"
+	fi
 	for key in client main_ip legacy_ip $EXTRA_KEYS; do
 		eval "value=\${$key}"
 		json_add_string "$key" "$value"
@@ -217,6 +236,7 @@ status() {
 	json_add_string service_log "$(read_service_log)"
 	add_runtime_stats "$service" "$instance"
 	add_runtime_listeners "$service"
+	if [ "$running" = 1 ] && [ -n "$lan_dev" ]; then add_dns_nat_conflict; fi
 	json_dump
 }
 

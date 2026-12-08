@@ -90,9 +90,17 @@ if [ -x /etc/init.d/xboxdownload_openwrt ]; then
 		if ! restart_and_wait /etc/init.d/xboxdownload_openwrt; then
 			detail=$(cat "$RUNDIR/error" 2>/dev/null)
 			message="Xbox Download did not become ready after installation or upgrade${detail:+: $detail}"
+			case "$detail" in
+				'Invalid settings: client'|'Invalid settings: client_subnet')
+					if service_stopped; then
+						message="$message. Correct the selected device addresses in LuCI."
+					else
+						status=1
+					fi ;;
+				*) status=1 ;;
+			esac
 			printf '%s\n' "$message" >&2
 			logger -t xboxdownload_openwrt "$message"
-			status=1
 		fi
 	fi
 fi

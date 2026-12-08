@@ -78,8 +78,11 @@ const errors = {
 const serviceErrors = {
 	'LAN IPv4 unavailable': 'LAN 暂无 IPv4 地址。',
 	'Invalid settings: lan_subnet': errors.lan_subnet,
+	'Invalid settings: client': errors.client,
 	'Invalid settings: client_subnet': errors.client_subnet,
 	'Invalid settings: cdn': errors.cdn,
+	'Invalid settings: dns_nat_priority': 'UCI 中的 DNS 接管优先级无效。请填写大于 -200 的整数，或删除该选项以使用默认值。',
+	'Could not prepare the runtime directory': '无法设置运行目录权限，请查看插件日志。',
 	'LAN IPv6 unavailable': 'LAN 暂无可用的 IPv6 链路本地地址。',
 	'Could not set DNS upstream': '无法加载 DNS 上游配置，设备使用系统 DNS。',
 	'Could not forward ordinary DNS queries': '无法验证普通域名的 DNS 转发，加速启动失败，设备使用系统 DNS。',
@@ -375,12 +378,14 @@ return view.extend({
 		const viewAddressChanges = E('button', { class: 'cbi-button cbi-button-action', type: 'button' }, ['去确认新地址']);
 		const addressChanges = E('p', { class: 'xb-address-changes' });
 		const addressNotice = E('section', { class: 'xb-address-notice', 'aria-label': '设备地址变化', 'aria-live': 'polite' });
+		const runtimeNotices = E('section', { class: 'xb-address-notice', 'aria-label': '服务诊断提示', 'aria-live': 'polite' });
+		let shownNotices = '';
 		const overviewIPv4 = E('div', { class: 'xb-overview-values' });
 		const overviewIPv6 = E('div', { class: 'xb-overview-values' });
 		const overviewDevices = E('div', { class: 'xb-overview-values' });
 		const overviewRoutes = E('div', { class: 'xb-overview-values' });
 		const editRoutes = E('button', { class: 'cbi-button cbi-button-action', type: 'button' }, ['编辑线路']);
-		const editPorts = E('button', { class: 'cbi-button cbi-button-action', type: 'button', hidden: true }, ['修改监听端口']);
+		const editPorts = E('button', { class: 'cbi-button cbi-button-action', type: 'button' }, ['修改监听端口']);
 		const overviewCount = E('span', { class: 'xb-muted' });
 		const overviewEmpty = E('p', { class: 'xb-muted' }, ['尚未选择设备']);
 		const overviewPending = E('small', { class: 'xb-muted', hidden: true }, ['设备选择待保存']);
@@ -456,6 +461,30 @@ return view.extend({
 			showReadonlyValues(runtimePorts, listeners.length ? listeners : ['暂无已验证的监听端口']);
 		}
 
+		function updateRuntimeNotices(data, portError) {
+			const notices = [];
+			if (portError) notices.push(['监听端口异常', portError, editPorts]);
+			const conflict = data.running ? data.dns_nat_conflict : null;
+			if (conflict) notices.push(['检测到 DNS 接管可能冲突',
+				`${conflict.chain} 的优先级为 ${conflict.priority}，插件为 ${conflict.plugin_priority}。请检查相关的 DNS 重定向设置。`]);
+			if (data.previous_router && data.router && data.previous_router !== data.router) {
+				notices.push(['检测到路由器 LAN 地址变化',
+					`${data.previous_router} → ${data.router}。请核对 Xbox 使用的 DNS 地址。`]);
+			}
+			if (data.running && data.upstream_state === 'fallback') {
+				notices.push(['已回退到系统 DNS', '自定义上游 DNS 无响应，普通域名已切回系统 DNS，下载加速继续运行。']);
+			}
+			const restarts = data.stats?.abnormal_restarts;
+			if (data.enabled && restarts > 0) {
+				notices.push(['加速服务曾异常重启', `本次路由器开机以来，加速服务异常重启 ${restarts} 次。`]);
+			}
+			const signature = JSON.stringify(notices.map(([title, message]) => [title, message]));
+			if (signature === shownNotices) return;
+			shownNotices = signature;
+			runtimeNotices.replaceChildren(...notices.map(([title, message, action]) =>
+				ui.addNotification(title, [E('p', {}, [message]), ...(action ? [action] : [])], 'warning')));
+		}
+
 		function update(data) {
 			state = data;
 			devices.update(data);
@@ -473,13 +502,11 @@ return view.extend({
 			if (status.textContent !== serviceLabel) status.textContent = serviceLabel;
 			status.dataset.state = data.running ? 'running' : data.enabled ? 'pending' : 'stopped';
 			const portNotice = listenerError(data.error);
-			const notice = data.error ? portNotice || serviceErrors[data.error] || data.error :
+			const notice = data.error ? portNotice ? '' : serviceErrors[data.error] || data.error :
 				!data.router ? '路由器的 LAN 接口没有可用的 IPv4 地址。' :
-				paused ? dnsPauseNotices[data.upstream_state] :
-				data.running && data.upstream_state === 'fallback' ?
-					'自定义上游 DNS 无响应，普通域名已切回系统 DNS，下载加速继续运行。' : '';
+				paused ? dnsPauseNotices[data.upstream_state] : '';
 			if (serviceError.textContent !== notice) serviceError.textContent = notice;
-			editPorts.hidden = !portNotice;
+			updateRuntimeNotices(data, portNotice);
 			updateRuntimePorts();
 			const routes = Object.entries(nodeLabels).filter(([key]) => data[key]).map(([key, label]) => `${label}　${data[key]}`);
 			showReadonlyValues(overviewRoutes, [modeLabels[data.mode] || modeLabels.redirect, ...(routes.length ? routes : ['下载节点自动解析'])]);
@@ -695,11 +722,11 @@ return view.extend({
 			return { saved: state[key] || '', draft: (widgets[key].getValue() || '').trim(), running: state.running };
 		}, () => updating);
 		const toolbar = E('section', { class: 'cbi-section xb-row xb-service-head', 'aria-label': '服务状态' }, [
-			E('div', {}, [status, serviceError, editPorts]),
+			E('div', {}, [status, serviceError]),
 			E('div', { class: 'xb-row' }, [goDevices, primary, stop])
 		]);
 		const serviceOverview = E('div', { class: 'xb-service-overview' }, [statsForm, overviewForm]);
-		const service = E('div', {}, [addressNotice, serviceOverview]);
+		const service = E('div', {}, [addressNotice, runtimeNotices, serviceOverview]);
 		const about = await aboutPage.render(L.resource('xboxdownload_openwrt/logo.svg'), () => {
 			if (updating) return '请等待配置操作完成后再安装更新。';
 			if (Object.keys(settingsPatch(fields(), formBase)).length || speed.settingsChanged())

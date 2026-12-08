@@ -407,6 +407,22 @@ expect() {
 	fi
 }
 
+chroot "$root" nft -f - <<'EOF'
+table inet dnsmasq {
+	chain prerouting {
+		type nat hook prerouting priority dstnat - 5; policy accept;
+		meta l4proto { tcp, udp } th dport 53 redirect to :53 comment "DNSMASQ HIJACK"
+	}
+}
+EOF
+expect 192.0.0.8 "$xbox" @192.0.2.1 assets1.xboxlive.com A
+expect 192.0.0.8 "$xbox" @192.0.2.1 assets1.xboxlive.com A +tcp
+expect 192.0.0.8 "$xbox" @fd10::1 assets1.xboxlive.com A
+expect 192.0.0.8 "$xbox" @fd10::1 assets1.xboxlive.com A +tcp
+expect 93.184.216.50 "$other" @fd10::1 assets1.xboxlive.com A
+chroot "$root" nft delete table inet dnsmasq
+echo 'PASS: selected devices reach the plugin before system DNS redirect over IPv4 and IPv6 TCP and UDP'
+
 expect 192.0.0.8 "$xbox" @192.0.2.1 assets1.xboxlive.com A
 nsenter -t "$xbox" -n dig +tries=1 +time=2 +noall +answer @192.0.2.1 assets1.xboxlive.com A |
 	awk '$2 == 0 && $4 == "A" && $5 == "192.0.0.8" { found=1 } END { exit !found }'

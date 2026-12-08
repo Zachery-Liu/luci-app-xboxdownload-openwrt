@@ -284,9 +284,17 @@ managed_pid() {
 	ubus_rpc call service list '{"name":"xboxdownload_openwrt"}' |
 		python3 -c 'import json, sys; print(json.load(sys.stdin)["xboxdownload_openwrt"]["instances"]["service"].get("pid", ""))'
 }
+chmod 0700 "$run"
+printf '192.0.2.9\n' > "$run/lan-address"
 run_init start
 instance=$(cat "$run/instance")
 wait_value "$run/ready" "$instance"
+[ "$(stat -c %a "$run")" = 711 ]
+chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call status | python3 -c '
+import json, sys
+status = json.load(sys.stdin)
+assert status["router"] == "192.0.2.1" and status["previous_router"] == "192.0.2.9", status
+'
 respawns_before=$(cat "$run/stat-respawn" 2>/dev/null || printf 0)
 pid=$(managed_pid)
 [ "$pid" -gt 1 ]
@@ -310,6 +318,49 @@ wait_value "$run/ready" "$instance"
 run_init stop
 assert_rules_removed
 echo 'PASS: real procd starts, respawns after SIGKILL, reloads, and stops the installed init service'
+
+chroot "$root" nft -f - <<'EOF'
+table inet test_dns_redirect {
+	chain unrelated {
+		type nat hook prerouting priority -150; policy accept;
+		iifname "wan-test" udp dport 53 redirect to :53
+		tcp dport 80 redirect to :8080
+	}
+	chain dns_entry {
+		type nat hook prerouting priority -130; policy accept;
+		jump dns_rules
+	}
+	chain dns_rules {
+		meta l4proto { tcp, udp } th dport 53 redirect to :53
+	}
+}
+EOF
+run_init start
+wait_value "$run/ready" "$(cat "$run/instance")"
+chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call status | python3 -c '
+import json, sys
+status = json.load(sys.stdin)
+assert status.get("dns_nat_conflict") == {"chain": "inet test_dns_redirect / dns_entry", "priority": -130, "plugin_priority": -110}, status
+'
+chroot "$root" uci set xboxdownload_openwrt.main.dns_nat_priority=-135
+chroot "$root" uci commit xboxdownload_openwrt
+run_init reload
+wait_value "$run/ready" "$(cat "$run/instance")"
+chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call status | python3 -c '
+import json, sys
+assert "dns_nat_conflict" not in json.load(sys.stdin)
+'
+chroot "$root" nft -y list chain ip xboxdownload_openwrt select_xbox | grep -Fq 'priority -135;'
+run_init stop
+chroot "$root" uci set xboxdownload_openwrt.main.dns_nat_priority=-10000
+chroot "$root" uci commit xboxdownload_openwrt
+run_init start || true
+grep -Fxq 'Invalid settings: dns_nat_priority' "$run/error"
+assert_rules_removed
+chroot "$root" uci set xboxdownload_openwrt.main.dns_nat_priority=-110
+chroot "$root" uci commit xboxdownload_openwrt
+chroot "$root" nft delete table inet test_dns_redirect
+echo 'PASS: routing notices use the live DNS NAT priority and the advanced option is validated'
 
 chroot "$root" /usr/sbin/dnsmasq -k -C /dev/null --no-resolv --bind-interfaces \
 	--listen-address=127.0.0.1 --port=25354 --host-record=occupied.test,192.0.2.9 &

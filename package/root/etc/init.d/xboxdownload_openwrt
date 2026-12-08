@@ -199,7 +199,7 @@ write_ipv6_dns_firewall() {
 				oifname "$lan_dev" meta nfproto ipv6 meta l4proto { tcp, udp } th sport { $dns_ports } ct zone set $DNS_ZONE
 			}
 			chain select_xbox_ipv6_dns {
-				type nat hook prerouting priority -101; policy accept;
+				type nat hook prerouting priority ${dns_nat_priority:-$DNS_NAT_PRIORITY}; policy accept;
 				$(write_profile_dns_rules 6)
 				iifname "$lan_dev" ether saddr @dns_clients meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr . iif type local counter redirect to :$DNS_PORT
 			}
@@ -277,11 +277,19 @@ write_firewall() {
 				$http_reply_zone
 			}
 			chain select_xbox {
-				type nat hook prerouting priority -101; policy accept;
+				type nat hook prerouting priority ${dns_nat_priority:-$DNS_NAT_PRIORITY}; policy accept;
 				$guard
 				$(write_profile_dns_rules 4)
 				iifname "$lan_dev" ip saddr { $client } ip daddr $lan_ip udp dport 53 dnat to $lan_ip:$DNS_PORT
 				iifname "$lan_dev" ip saddr { $client } ip daddr $lan_ip tcp dport 53 dnat to $lan_ip:$DNS_PORT
+			}
+	EOF
+	fi
+	if [ -n "$http_rule" ]; then
+		cat <<-EOF
+			chain select_xbox_http {
+				type nat hook prerouting priority -101; policy accept;
+				$guard
 				$http_rule
 				$https_rule
 			}
@@ -327,14 +335,29 @@ check_nft_rules() {
 	detail=$(nft -c -f "$RUNDIR/$1" 2>&1) || report_error "Invalid nftables rules ($1)" "$detail"
 }
 
+record_lan_address() {
+	local address_file="$RUNDIR/lan-address" current='' _previous temporary
+	if [ -r "$address_file" ]; then read -r current _previous < "$address_file"; fi
+	[ "$current" != "$lan_ip" ] || return 0
+	temporary=$(mktemp "$RUNDIR/lan-address.XXXXXX") || return 1
+	if printf '%s %s\n' "$lan_ip" "$current" > "$temporary" && mv -f "$temporary" "$address_file"; then
+		return 0
+	fi
+	rm -f "$temporary"
+	return 1
+}
+
 prepare_instance() {
+	record_lan_address || diagnostic_log "$1" event 'Could not record the LAN IPv4 address'
 	rm -f "$RUNDIR/ready" "$RUNDIR/owner" "$RUNDIR/error" "$RUNDIR/service-start" "$UPSTREAM_STATE" &&
 		printf '%s\n' "$1" > "$RUNDIR/instance"
 }
 
 start_service() {
 	local validation token dns_ipv6='' use_default_upstream
-	mkdir -p "$RUNDIR"
+	# rpcd can create this directory with umask 077 before the first start.
+	# Allow dnsmasq to traverse it after dropping privileges, without listing it.
+	mkdir -p "$RUNDIR" && chmod 0711 "$RUNDIR" || { report_error 'Could not prepare the runtime directory'; return 1; }
 	rm -f "$RUNDIR/error"
 	load_settings
 	[ "$enabled" = 1 ] || return 0
@@ -345,6 +368,7 @@ start_service() {
 
 	command -v nft >/dev/null 2>&1 || { report_error 'nft command is missing'; return 1; }
 	lan_network || { report_error 'LAN IPv4 unavailable'; return 1; }
+	valid_dns_nat_priority "$dns_nat_priority" || { report_error 'Invalid settings: dns_nat_priority'; return 1; }
 	validation=$(validate_settings) || { report_error "Invalid settings: $validation"; return 1; }
 	DNS_PORT=${dns_port:-$DNS_PORT}
 	HTTP_PORT=${http_port:-$HTTP_PORT}

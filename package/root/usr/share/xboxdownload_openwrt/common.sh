@@ -3,6 +3,8 @@ DATA=/usr/share/xboxdownload_openwrt
 UPDATE_HISTORY=/etc/xboxdownload_openwrt
 DNS_PORT=15353
 HTTP_PORT=18080
+# Keep device DNS ahead of the -105 prerouting chain used by some firmware builds.
+DNS_NAT_PRIORITY=-110
 HTTP_ADDRESS=192.0.0.8
 DNS_ZONE=53953
 # Consumed by the init script when generating nftables rules.
@@ -333,6 +335,7 @@ validate_device_routes() (
 load_settings() {
 	local key default
 	config_load xboxdownload_openwrt
+	config_get dns_nat_priority main dns_nat_priority "$DNS_NAT_PRIORITY"
 	legacy_ipv6_config=0
 	device_routes=
 	for key in $SETTINGS_KEYS $LEGACY_IPV6_KEYS; do
@@ -362,6 +365,12 @@ valid_listener_port() {
 			[ "$1" -ge 1024 ] && [ "$1" -le 65535 ] ;;
 		*) return 1 ;;
 	esac
+}
+
+valid_dns_nat_priority() {
+	printf '%s\n' "$1" | LC_ALL=C awk '
+		NR != 1 || $0 !~ /^(0|-?[1-9][0-9]*)$/ || ($0 + 0) < -199 || ($0 + 0) > 2147483647 { invalid=1 }
+		END { exit (NR != 1 || invalid) }'
 }
 
 validate_settings() {
