@@ -126,6 +126,26 @@ assert_rpc_error cdn configure '{"main_ip":"198.18.0.1","enabled":0}'
 assert_rpc_error cdn_family configure '{"main_ip":"2606:4700::1111","enabled":0}'
 assert_rpc_error cdn_family probe '{"group":"main","ip":"2606:4700::1111"}'
 assert_rpc_error cdn_family probe '{"group":"legacy","family":6}'
+uci_test set xboxdownload_openwrt.main.main_ip=93.184.216.20
+uci_test set xboxdownload_openwrt.main.legacy_ip=93.184.216.10
+uci_test commit xboxdownload_openwrt
+sed -i -e '/option main2_ip/d' -e '/option legacy2_ip/d' "$root/etc/config/xboxdownload_openwrt"
+rpc status </dev/null | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+assert data["main2_ip"] == data["main_ip"] == "93.184.216.20", data
+assert data["legacy2_ip"] == data["legacy_ip"] == "93.184.216.10", data
+'
+assert_rpc_error cdn_family configure '{"extra":"{\"legacy2_ip\":\"2606:4700::1111\"}"}'
+assert_rpc_error '' configure '{"extra":"{\"main2_ip\":\"\",\"legacy2_ip\":\"93.184.216.11\"}"}'
+rpc status </dev/null | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+assert data["main_ip"] == "93.184.216.20" and data["main2_ip"] == "", data
+assert data["legacy_ip"] == "93.184.216.10" and data["legacy2_ip"] == "93.184.216.11", data
+'
+assert_rpc_error '' configure '{"main_ip":"","legacy_ip":"","extra":"{\"legacy2_ip\":\"\"}"}'
+echo 'PASS: old CN IPs populate both host settings and a saved empty secondary IP stays automatic'
 assert_rpc_error '' configure '{"enabled":0,"client":"192.0.2.2,192.0.2.3","extra":"{\"ipv6_devices\":\"192.0.2.2/02:00:00:00:00:56/dns,192.0.2.3/02:00:00:00:00:55/block\",\"device_routes\":\"192.0.2.2/0/198.51.100.2///2606:4700::1111/////,192.0.2.3/0//93.184.216.30///////\"}"}'
 assert_rpc_error paused_devices configure '{"extra":"{\"paused_devices\":\"192.0.2.4\"}"}'
 assert_rpc_error '' configure '{"enabled":1,"extra":"{\"paused_devices\":\"192.0.2.2,192.0.2.3\"}"}'
@@ -170,17 +190,32 @@ cat > "$root/usr/bin/curl" <<'EOF'
 [ ! -e /tmp/stale-list ] || exit 1
 range=
 max=
+pinned=
+timeout=
+fail=
 while [ "$1" != -o ]; do
 	case "$1" in
 		--range) range=$2; shift ;;
 		--max-filesize) max=$2; shift ;;
+		--resolve) pinned=$2; shift ;;
+		--max-time) timeout=$2; shift ;;
+		--fail) fail=1 ;;
 	esac
 	shift
 done
 case "$3" in
 	-w)
 		printf '%s %s\n' "$range" "$max" > /tmp/probe-limit
-		if [ -e /tmp/connect-metrics ]; then
+		if [ -e /tmp/cdn-host-probes ]; then
+			[ "$fail" = 1 ] || exit 1
+			printf '%s %s %s %s\n' "$pinned" "$timeout" "$range" "$max" >> /tmp/probe-attempts
+			case "$5" in
+				http://assets1.xboxlive.cn/*) printf '403|93.184.216.20|0.007|0|0|0.004\n'; exit 22 ;;
+				http://dlassets.xboxlive.cn/*) printf '404|93.184.216.20|0.007|0|0|0.004\n'; exit 22 ;;
+				http://assets2.xboxlive.cn/*|http://dlassets2.xboxlive.cn/*) printf '206|93.184.216.20|0.008|524288|1048576|0.000\n' ;;
+				*) exit 1 ;;
+			esac
+		elif [ -e /tmp/connect-metrics ]; then
 			printf '206|93.184.216.20|0.007|524288|1048576|0.004\n'
 		elif [ -e /tmp/probe-no-connection ]; then
 			printf '000||0.000|0|0|0.002\n'
@@ -209,6 +244,21 @@ assert json.load(sys.stdin) == {"error": "cdn", "bytes": "1024"}
 [ "$(cat "$root/tmp/probe-limit")" = '0-951423 951424' ]
 assert_rpc_error invalid probe '{"group":"main","max_bytes":-1}'
 echo 'PASS: probe uses the remaining byte budget and reports bytes even for a rejected result'
+touch "$root/tmp/cdn-host-probes"
+for pair in main:403 main2:206 legacy:404 legacy2:206; do
+	printf '{"group":"%s","ip":"93.184.216.20","sample":1,"timeout":3,"max_bytes":600000}\n' "${pair%:*}" | rpc probe | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+assert data["code"] == sys.argv[1] and data["ip"] == "93.184.216.20", data
+assert data["bytes"] == ("524288" if data["code"] == "206" else "0"), data
+' "${pair#*:}"
+done
+[ "$(cat "$root/tmp/probe-attempts")" = "assets1.xboxlive.cn:80:93.184.216.20 3 0-599999 600000
+assets2.xboxlive.cn:80:93.184.216.20 3 0-599999 600000
+dlassets.xboxlive.cn:80:93.184.216.20 3 0-599999 600000
+dlassets2.xboxlive.cn:80:93.184.216.20 3 0-599999 600000" ]
+rm "$root/tmp/cdn-host-probes"
+echo 'PASS: each CN group probes only its selected host on the specified IP'
 touch "$root/tmp/connect-metrics"
 sample_url='http://dl.delivery.mp.microsoft.com/sample?token=fixture'
 printf '%s\n%s\n' "$(date +%s)" "$sample_url" > "$root/tmp/run/xboxdownload_openwrt/app-sample-v2"
@@ -330,16 +380,18 @@ lan_subnets=192.0.2.1/24
 client=192.0.2.2,192.0.2.4,192.0.2.5,192.0.2.3
 paused_devices=${1:-}
 ipv6_devices=192.0.2.2/02:00:00:00:00:56/dns,192.0.2.4/02:00:00:00:00:54/dns,192.0.2.5/02:00:00:00:00:53/block,192.0.2.3//system
-device_routes=192.0.2.4/0/198.51.100.2///2606:4700::1111/////,192.0.2.5/0//93.184.216.30///////
+device_routes=192.0.2.4/0/198.51.100.2///2606:4700::1111/////,192.0.2.5/0//93.184.216.30////////93.184.216.31/
 log_mode=all
 uci -q set "xboxdownload_openwrt.main.client=$client"
 uci -q set "xboxdownload_openwrt.main.ipv6_devices=$ipv6_devices"
 uci -q set "xboxdownload_openwrt.main.log_mode=$log_mode"
 uci -q commit xboxdownload_openwrt
 main_ip=93.184.216.20
+main2_ip=93.184.216.21
 legacy_ip=2606:4700::1111
 [ "$(validate_settings)" = cdn_family ]
 legacy_ip=93.184.216.10
+legacy2_ip=93.184.216.11
 validate_settings
 filter_aaaa=1
 validate_settings
@@ -377,6 +429,8 @@ chroot "$root" /usr/sbin/dnsmasq -k -C /dev/null --no-resolv --interface=br-xbte
 	--local=/com/net/ --host-record=www.microsoft.com,93.184.216.40 \
 	--host-record=ordinary.test,93.184.216.40,2001:db8:4::40 \
 	--host-record=assets1.xboxlive.com,93.184.216.50,2001:db8:4::50 \
+	--host-record=assets2.xboxlive.com,93.184.216.50 --host-record=dlassets2.xboxlive.com,93.184.216.50 \
+	--host-record=5.xb.delivery.microsoft.com,93.184.216.50 \
 	--addn-hosts=/tmp/recovered-cdn-hosts \
 	--host-record=assets1.xboxlive.cn,93.184.216.60,2001:db8:4::60 --pid-file=/tmp/system-dns.pid &
 system_dns=$!
@@ -431,6 +485,9 @@ expect 192.0.0.8 "$xbox" @fd10::1 assets1.xboxlive.com A +tcp
 expect '' "$xbox" @2001:db8:1::1 assets1.xboxlive.com AAAA
 expect '0 0 80 assets1.xboxlive.com.' "$xbox" @fd10::1 assets-srvs.xboxlive.com SRV +tcp
 expect 93.184.216.20 "$xbox" @fd10::1 assets1.xboxlive.cn A
+expect 93.184.216.21 "$xbox" @fd10::1 assets2.xboxlive.cn A
+expect 93.184.216.10 "$xbox" @fd10::1 dlassets.xboxlive.cn A
+expect 93.184.216.11 "$xbox" @fd10::1 dlassets2.xboxlive.cn A
 expect '' "$xbox" @fd10::1 assets1.xboxlive.cn AAAA
 expect '' "$xbox" @fd10::1 dlassets.xboxlive.cn AAAA
 expect 2606:4700::1111 "$second" @fe80::1%peer assets1.xboxlive.com AAAA
@@ -438,6 +495,7 @@ expect 2001:db8:4::41 "$second" @fd10::1 ordinary.test AAAA
 expect 93.184.216.41 "$second" @192.0.2.1 ordinary.test A +tcp
 expect 2606:4700::1111 "$second" @fd10::1 assets1.xboxlive.com AAAA +tcp
 expect 93.184.216.30 "$blocked" @192.0.2.1 assets1.xboxlive.cn A
+expect 93.184.216.31 "$blocked" @192.0.2.1 assets2.xboxlive.cn A
 expect '' "$other" @192.0.2.1 ordinary.test AAAA
 echo 'PASS: an IPv6 CDN and a separate upstream are isolated from the blocked and default devices'
 expect 192.0.0.8 "$blocked" @192.0.2.1 assets1.xboxlive.com A
@@ -483,6 +541,18 @@ assert ("DNS AAAA", "fd10::4", "ordinary.test") in queries, rows
 assert not any(addr in {"fd10::3", "fe80::1", "fd10::1", "::1"} for _, addr, _ in queries), rows
 assert any(kind == "HTTP 302" and addr == "192.0.2.2" for kind, addr, _ in rows), rows
 '
+while read -r source_host target_host; do
+	alias_ip=$(nsenter -t "$xbox" -n dig +tries=1 +time=2 +short @192.0.2.1 "$source_host" A)
+	case "$alias_ip" in 198.19.83.*) ;; *) echo "Unexpected redirect address: $alias_ip" >&2; exit 1 ;; esac
+	nsenter -t "$xbox" -n curl --noproxy '*' -sS -I --max-time 4 \
+		--resolve "$source_host:80:$alias_ip" "http://$source_host/game?part=2&resume=1" |
+		grep -Fiq "Location: http://$target_host/game?part=2&resume=1"
+done <<'EOF'
+assets2.xboxlive.com assets2.xboxlive.cn
+dlassets2.xboxlive.com dlassets2.xboxlive.cn
+5.xb.delivery.microsoft.com assets2.xboxlive.cn
+EOF
+echo 'PASS: secondary download and SRV hosts redirect to the intended CDN host and preserve the request URI'
 rpc clear_logs </dev/null | python3 -c 'import json, sys; assert not json.load(sys.stdin)["error"]'
 rpc status </dev/null | python3 -c 'import json, sys; assert not json.load(sys.stdin)["log"]'
 echo 'PASS: DNS query logs include selected IPv4 and IPv6 clients and exclude other IPv6 sources'

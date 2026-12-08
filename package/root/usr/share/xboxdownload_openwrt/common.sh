@@ -29,9 +29,9 @@ UPSTREAM_STATE="$RUNDIR/upstream-state"
 HTTPS_ORIGINS="$RUNDIR/https-origins"
 # shellcheck disable=SC2034
 DNS_PROFILES="$RUNDIR/dns-profiles"
-NODE_KEYS="main_ip legacy_ip global_ip app_ip ps_ip ns_ip ea_ip battle_ip"
+NODE_KEYS="main_ip legacy_ip global_ip app_ip ps_ip ns_ip ea_ip battle_ip main2_ip legacy2_ip"
 LEGACY_IPV6_KEYS="ipv6_dns ipv6_block ipv6_block_ip ipv6_block_mac"
-EXTRA_KEYS="upstream probe_domain global_ip app_ip ps_ip ns_ip ea_ip battle_ip mode filter_aaaa dns_port http_port log_mode log_path ipv6_devices device_routes paused_devices"
+EXTRA_KEYS="upstream probe_domain global_ip app_ip ps_ip ns_ip ea_ip battle_ip mode filter_aaaa dns_port http_port log_mode log_path ipv6_devices device_routes paused_devices main2_ip legacy2_ip"
 SETTINGS_KEYS="enabled client main_ip legacy_ip $EXTRA_KEYS"
 
 diagnostic_log() {
@@ -286,9 +286,14 @@ read_device_route() {
 	local _route_ip
 	# The caller reads these settings by key when validating or writing dnsmasq records.
 	# shellcheck disable=SC2034
-	IFS=/ read -r _route_ip filter_aaaa upstream main_ip legacy_ip global_ip app_ip ps_ip ns_ip ea_ip battle_ip <<-EOF
+	IFS=/ read -r _route_ip filter_aaaa upstream main_ip legacy_ip global_ip app_ip ps_ip ns_ip ea_ip battle_ip main2_ip legacy2_ip <<-EOF
 	$1
 	EOF
+	# Older rows ended at battle_ip and used the same IP for both hosts in a pair.
+	case "$1" in
+		*/*/*/*/*/*/*/*/*/*/*/*/*) ;;
+		*) main2_ip=$main_ip; legacy2_ip=$legacy_ip ;;
+	esac
 }
 
 valid_upstream() {
@@ -300,7 +305,7 @@ valid_upstream() {
 }
 
 node_family_supported() {
-	case "$1:$2" in main_ip:*:*|legacy_ip:*:*) return 1 ;; esac
+	case "$1:$2" in main_ip:*:*|main2_ip:*:*|legacy_ip:*:*|legacy2_ip:*:*) return 1 ;; esac
 }
 
 validate_device_routes() (
@@ -308,7 +313,10 @@ validate_device_routes() (
 	case "$device_routes" in *[!0-9a-fA-F.:/,]*|,*|*,|*,,*) printf device_routes; exit 1 ;; esac
 	[ "${#device_routes}" -le 4096 ] || { printf device_routes; exit 1; }
 	for row in $(printf '%s\n' "$device_routes" | tr ',' ' '); do
-		[ "$(printf '%s\n' "$row" | awk -F/ '{ print NF }')" = 11 ] || { printf device_routes; exit 1; }
+		case "$(printf '%s\n' "$row" | awk -F/ '{ print NF }')" in
+			11|13) ;;
+			*) printf device_routes; exit 1 ;;
+		esac
 		address=${row%%/*}
 		[ -n "$address" ] || { printf device_routes; exit 1; }
 		case ",$client," in *",$address,"*) ;; *) printf device_routes; exit 1 ;; esac
@@ -350,6 +358,11 @@ load_settings() {
 		esac
 		config_get "$key" main "$key" "$default"
 	done
+	# An absent option predates per-host IPs. The persisted sentinel selects automatic DNS.
+	# shellcheck disable=SC2034
+	case "$main2_ip" in '') main2_ip=$main_ip ;; none) main2_ip= ;; esac
+	# shellcheck disable=SC2034
+	case "$legacy2_ip" in '') legacy2_ip=$legacy_ip ;; none) legacy2_ip= ;; esac
 	case "$ipv6_devices" in
 		none) ipv6_devices= ;;
 		legacy)

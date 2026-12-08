@@ -17,14 +17,18 @@ const sources = {
 	akamai: ['Akamai IP (IPv4)', '', 4],
 	preferred: ['Akamai 优选 IP (IPv4)', '', 4],
 	akamai6: ['Akamai IP (IPv6)', '', 6],
-	cn1: ['Xbox 游戏下载 IP (cn1)', 'main', 4],
-	cn2: ['Xbox 游戏下载 IP (cn2)', 'legacy', 4],
+	cn1: ['Xbox CN1（assets1）', 'main', 4],
+	cn1_2: ['Xbox CN1（assets2）', 'main2', 4, 'cn1'],
+	cn2: ['Xbox CN2（dlassets）', 'legacy', 4],
+	cn2_2: ['Xbox CN2（dlassets2）', 'legacy2', 4, 'cn2'],
 	app: ['Xbox 应用下载 IP (cn)', 'app', 4],
 	ps: ['PlayStation 游戏下载 IP (cn)', 'ps', 4]
 };
 const targets = {
-	main: ['Xbox cn1', 'assets1.xboxlive.cn / Xbox 测试文件', 'Xbox cn1 测试文件'],
-	legacy: ['Xbox cn2', 'dlassets.xboxlive.cn / Xbox One 游戏样本', 'Xbox One 游戏样本'],
+	main: [sources.cn1[0], 'assets1.xboxlive.cn / Xbox 测试文件', 'Xbox CN1（assets1）测试文件'],
+	main2: [sources.cn1_2[0], 'assets2.xboxlive.cn / Xbox 测试文件', 'Xbox CN1（assets2）测试文件'],
+	legacy: [sources.cn2[0], 'dlassets.xboxlive.cn / Xbox One 游戏样本', 'Xbox One 游戏样本'],
+	legacy2: [sources.cn2_2[0], 'dlassets2.xboxlive.cn / Xbox One 游戏样本', 'Xbox One 游戏样本'],
 	global: ['Xbox com', 'xvcf1.xboxlive.com / Xbox 测试文件', 'Xbox com 测试文件'],
 	app: ['Xbox 应用 / 微软商店', 'Microsoft Store CDN / 在线获取应用样本', '微软商店应用样本'],
 	ps: ['PlayStation', 'gst.prod.dl.playstation.net / PS 测试文件', 'PlayStation 测试文件'],
@@ -37,6 +41,8 @@ const cn1Files = [
 	['forza', '极限竞速：地平线 5（PC）'],
 	['gears', '战争机器 5（PC）']
 ];
+const cn1Targets = new Set(['main', 'main2']);
+const cnTargets = new Set([...cn1Targets, 'legacy', 'legacy2']);
 const akamaiSources = new Set(['akamai', 'preferred', 'akamai6']);
 const regions = [
 	['香港', /香港|HK,|Hong Kong/i],
@@ -282,7 +288,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 		}
 
 		function measurementKey(group) {
-			const file = group === 'main' ? activeSettings.file : '';
+			const file = cn1Targets.has(group) ? activeSettings.file : '';
 			return [group, file, activeSettings.timeout, sampleMiB()].join(':');
 		}
 
@@ -391,7 +397,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			selectAll.textContent = (filtered ? '全选筛选结果' : '全选结果') + '（' + matchCount + '）';
 			clear.disabled = busy || current().selected.size === 0;
 			counter.textContent = '已选 ' + current().selected.size + ' 个节点';
-			const sampleName = group === 'main' && activeSettings.file !== 'default' ?
+			const sampleName = cn1Targets.has(group) && activeSettings.file !== 'default' ?
 				cn1Files.find(([id]) => id === activeSettings.file)[1] : targets[group][2];
 			settingsSummary.textContent = '测试样本：' + sampleName + ' · 样本大小 ' +
 				sampleMiB() + ' MiB · 超时 ' + activeSettings.timeout + ' 秒';
@@ -510,7 +516,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			importState.textContent = '正在导入 IP…';
 			renderTable();
 			try {
-				const response = await importNodes(source.value, channel.value);
+				const response = await importNodes(sources[source.value][3] || source.value, channel.value);
 				if (response.error || !response.nodes)
 					throw new Error('IP import failed');
 				const origins = { github: 'GitHub', mirror: 'jsDelivr', stale: '旧缓存，在线刷新失败' };
@@ -544,7 +550,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 				return;
 			const entry = current();
 			const group = activeTarget();
-			const testFile = group === 'main' ? activeSettings.file : '';
+			const testFile = cn1Targets.has(group) ? activeSettings.file : '';
 			const key = measurementKey(group);
 			const seconds = Number(activeSettings.timeout);
 			const megabytes = sampleMiB();
@@ -635,8 +641,8 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 		function setTarget() {
 			const group = sources[source.value][1] || target.value;
 			targetField.hidden = !!sources[source.value][1];
-			fileField.hidden = group !== 'main';
-			fixedFile.hidden = group === 'main';
+			fileField.hidden = !cn1Targets.has(group);
+			fixedFile.hidden = cn1Targets.has(group);
 			limit.options[0].textContent = '原版样本 ' + defaultLimit() + ' MiB';
 			sample.textContent = targets[group][1];
 		}
@@ -685,7 +691,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 				progress.textContent = '请粘贴 1–' + pageSize + ' 个有效的 IPv4 或 IPv6 地址。';
 				return;
 			}
-			if (['main', 'legacy'].includes(activeTarget()) && ips.some(ip => ip.includes(':'))) {
+			if (cnTargets.has(activeTarget()) && ips.some(ip => ip.includes(':'))) {
 				progress.textContent = 'Xbox cn1、cn2 测速仅使用公网 IPv4 节点。';
 				return;
 			}
@@ -755,7 +761,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			return field;
 		}
 		const targetOption = preference('target', '测速目标', Object.entries(targets)
-			.filter(([key]) => key !== 'main' && key !== 'legacy').map(([key, data]) => [key, data[0]]));
+			.filter(([key]) => !cnTargets.has(key)).map(([key, data]) => [key, data[0]]));
 		targetOption.default = 'global';
 		const fileOption = preference('file', '测速文件', cn1Files);
 		section.taboption('speed-settings', form.DummyValue, 'fixed_file', '测速文件').renderWidget = () => sample;

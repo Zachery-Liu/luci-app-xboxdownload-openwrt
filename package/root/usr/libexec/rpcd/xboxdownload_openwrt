@@ -245,8 +245,8 @@ write_settings() {
 	{
 		for key in $SETTINGS_KEYS; do
 			eval "value=\${$key}"
-			# Persist an explicit empty list so legacy policies cannot reappear.
-			[ "$key" != ipv6_devices ] || value=${value:-none}
+			# UCI drops empty values, so keep explicit clears distinct from legacy defaults.
+			case "$key" in ipv6_devices|main2_ip|legacy2_ip) value=${value:-none} ;; esac
 			printf "set xboxdownload_openwrt.main.%s='%s'\n" "$key" "$value"
 		done
 	} | uci -q batch && uci -q commit xboxdownload_openwrt
@@ -437,6 +437,14 @@ validate_backup() (
 	for key in client main_ip legacy_ip $EXTRA_KEYS; do
 		case "$key" in
 			paused_devices|dns_port|http_port) json_get_type type "$key" || continue ;;
+			main2_ip|legacy2_ip)
+				if ! json_get_type type "$key"; then
+					# validate_settings reads the backup's node settings by key.
+					# shellcheck disable=SC2034,SC2154
+					case "$key" in main2_ip) main2_ip=$main_ip ;; legacy2_ip) legacy2_ip=$legacy_ip ;; esac
+					continue
+				fi
+				;;
 		esac
 		json_get_type type "$key" && [ "$type" = string ] || { result invalid; return; }
 		json_get_var "$key" "$key"
@@ -595,7 +603,7 @@ app_ping_fallback() {
 
 probe() {
 	json_get_vars group ip timeout sample family file ping_only max_bytes
-	case "$group" in main|legacy|global|app|ps|ns|ea) ;; *) result invalid; return ;; esac
+	case "$group" in main|main2|legacy|legacy2|global|app|ps|ns|ea) ;; *) result invalid; return ;; esac
 	case "$group:$ping_only" in *:|*:0|app:1) ;; *) result invalid; return ;; esac
 	case "$max_bytes" in
 		''|0) max_bytes=0 ;;
@@ -603,13 +611,13 @@ probe() {
 	esac
 	[ "${#max_bytes}" -le 8 ] || { result invalid; return; }
 	if [ -n "$file" ]; then
-		case "$group:$file" in
+		case "${group%2}:$file" in
 			main:default|main:halo|main:forza|main:gears) ;;
 			*) result invalid; return ;;
 		esac
 	fi
 	[ -z "$ip" ] || node_ip "$ip" || { result cdn 0; return; }
-	case "$group:$family" in main:6|legacy:6) result cdn_family 0; return ;; esac
+	case "${group%2}:$family" in main:6|legacy:6) result cdn_family 0; return ;; esac
 	node_family_supported "${group}_ip" "$ip" || { result cdn_family 0; return; }
 	mkdir -p "$RUNDIR" || { result busy; return; }
 	lock -n "$RUNDIR/probe.lock" 2>/dev/null || { result probe_busy; return; }
@@ -621,8 +629,9 @@ probe() {
 	url=
 	sample_id=
 	case "$group" in
-		main)
+		main|main2)
 			host=assets1.xboxlive.cn
+			[ "$group" != main2 ] || host=assets2.xboxlive.cn
 			case "$file" in
 				halo) path=/8/71359f90-2c86-4118-8df8-8546ebd47956/0698b936-d300-4451-b9a0-0be0514bbbe5/1.4206.46191.0.88d41e86-b22b-49f0-bb08-9879d39f287d/Microsoft.254428597CFE2_1.4206.46191.0_neutral__8wekyb3d8bbwe_xs.xvc ;;
 				forza) path=/1/13bab257-5971-49d3-b885-d5238a99668e/3d263e92-93cd-4f9b-90c7-5438150cecbf/3.688.109.0.14726359-c4ce-4a75-b063-d5144b3e9868/Microsoft.624F8B84B80_3.688.109.0_x64__8wekyb3d8bbwe.msixvc ;;
@@ -630,8 +639,9 @@ probe() {
 				*) path=/Z/routing/extraextralarge.txt ;;
 			esac
 			;;
-		legacy)
+		legacy|legacy2)
 			host=dlassets.xboxlive.cn
+			[ "$group" != legacy2 ] || host=dlassets2.xboxlive.cn
 			path=/public/content/0044aef3-bd7e-4478-8782-6191546dcd9a/f6585e19-765c-49c3-ba77-326c3766e05a/1.0.4.0.60281fce-b9c0-49f6-a2b6-027abad22637/ACBF_1.0.4.0_x64__b6krnev7r9sf8
 			;;
 		global) host=xvcf1.xboxlive.com; path=/Z/routing/extraextralarge.txt ;;
@@ -661,17 +671,17 @@ probe() {
 	family_flag=-4
 	case "$ip:$family" in *:*:*) family_flag=-6 ;; :6) family_flag=-6 ;; esac
 	set --
+	case "${group%2}" in main|legacy) set -- --fail ;; esac
 	if [ -n "$ip" ]; then
 		address=$ip
 		[ "$family_flag" = -4 ] || address="[$address]"
-		set -- --resolve "$host:$port:$address"
+		set -- "$@" --resolve "$host:$port:$address"
 	fi
-
-	metrics=$(curl -q "$family_flag" -s --noproxy '*' --connect-timeout 3 --max-time "$timeout" \
-		-A "$user_agent" \
+	metrics=$(LC_ALL=C curl -q "$family_flag" -s --noproxy '*' --connect-timeout 3 --max-time "$timeout" \
+		-A "$user_agent" "$@" \
 		--range "0-$(( limit - 1 ))" --max-filesize "$limit" -o /dev/null \
 		-w '%{http_code}|%{remote_ip}|%{time_connect}|%{size_download}|%{speed_download}|%{time_namelookup}' \
-		"$@" "$url")
+		"$url")
 	rc=$?
 	IFS='|' read -r code remote connect bytes speed namelookup <<-EOF
 		$metrics

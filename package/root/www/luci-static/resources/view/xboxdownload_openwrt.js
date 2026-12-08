@@ -28,7 +28,7 @@ const clearLogs = rpc.declare({ object: 'xboxdownload_openwrt', method: 'clear_l
 const exportDiagnosticLog = rpc.declare({
 	object: 'xboxdownload_openwrt', method: 'export_diagnostic_log', params: ['scope'], reject: true
 });
-const extraKeys = ['upstream', 'probe_domain', 'global_ip', 'app_ip', 'ps_ip', 'ns_ip', 'ea_ip', 'battle_ip',
+const extraKeys = ['upstream', 'probe_domain', 'main2_ip', 'legacy2_ip', 'global_ip', 'app_ip', 'ps_ip', 'ns_ip', 'ea_ip', 'battle_ip',
 	'mode', 'filter_aaaa', 'dns_port', 'http_port', 'log_mode', 'log_path', 'ipv6_devices', 'device_routes', 'paused_devices'];
 const pendingKey = 'xboxdownload-openwrt.pending-settings';
 const serviceLogLimitKey = 'xboxdownload-openwrt.service-log-limit';
@@ -214,7 +214,8 @@ return view.extend({
 			]);
 		}
 		const nodeLabels = {
-			main_ip: 'Xbox cn1 下载 IP', legacy_ip: 'Xbox cn2 下载 IP', global_ip: 'Xbox com 下载 IP',
+			main_ip: 'Xbox CN1（assets1）下载 IP', main2_ip: 'Xbox CN1（assets2）下载 IP',
+			legacy_ip: 'Xbox CN2（dlassets）下载 IP', legacy2_ip: 'Xbox CN2（dlassets2）下载 IP', global_ip: 'Xbox com 下载 IP',
 			app_ip: '微软商店 / Xbox 应用 IP', ps_ip: 'PlayStation 下载 IP', ns_ip: 'Nintendo Switch 下载 IP',
 			ea_ip: 'EA 下载 IP', battle_ip: '战网国际服下载 IP'
 		};

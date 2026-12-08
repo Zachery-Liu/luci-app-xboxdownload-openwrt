@@ -62,22 +62,24 @@ def static_samples(source):
     # Parse literal host/path assignments from the probe() group cases.
     # Fail explicitly if source layout changes so checks cannot silently disappear.
     body = source.split("\nprobe() {", 1)[1]
-    groups = list(re.finditer(r"(?m)^\t\t(main|legacy|global|ps|ns|ea|app)\)", body))
-    if {m.group(1) for m in groups} != {"main", "legacy", "global", "ps", "ns", "ea", "app"}:
+    groups = list(re.finditer(r"(?m)^\t\t(main\|main2|legacy\|legacy2|global|ps|ns|ea|app)\)", body))
+    expected = {"main", "main2", "legacy", "legacy2", "global", "ps", "ns", "ea", "app"}
+    if {name for match in groups for name in match.group(1).split("|")} != expected:
         raise ValueError("Unexpected probe group layout")
     samples = []
     for i, match in enumerate(groups):
-        name = match.group(1)
-        if name == "app":
+        names = match.group(1).split("|")
+        if names == ["app"]:
             continue
         block = body[match.end():groups[i + 1].start()]
         hosts = re.findall(r"\bhost=([a-z0-9.-]+)(?=[\s;])", block)
         paths = re.findall(r"\bpath=(/[^\s;]+)", block)
-        if len(hosts) != 1 or not paths:
-            raise ValueError(f"Cannot identify sample URLs for {name}")
-        for j, path in enumerate(paths, 1):
-            samples.append((f"{name}-{j}", f"http://{hosts[0]}{path}",
-                            "XboxDownload/Nintendo NX" if name == "ns" else "XboxDownload"))
+        if len(hosts) != len(names) or not paths:
+            raise ValueError(f"Cannot identify sample URLs for {match.group(1)}")
+        for name, host in zip(names, hosts):
+            for j, path in enumerate(paths, 1):
+                samples.append((f"{name}-{j}", f"http://{host}{path}",
+                                "XboxDownload/Nintendo NX" if name == "ns" else "XboxDownload"))
     return samples
 
 

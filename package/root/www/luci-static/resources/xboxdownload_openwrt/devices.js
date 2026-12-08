@@ -97,6 +97,8 @@ function selectedDevices(settings, routeKeys) {
 		.map(ip => [ip, { mode: 'system', mac: '', ...saved.get(ip), paused: paused.has(ip) }]));
 	for (const row of (settings.device_routes || '').split(',')) {
 		const [ip, ...values] = row.split('/');
+		if (values.length === routeKeys.length - 2)
+			values.push(values[routeKeys.indexOf('main_ip')], values[routeKeys.indexOf('legacy_ip')]);
 		if (entries.has(ip) && values.length === routeKeys.length)
 			entries.get(ip).route = Object.fromEntries(routeKeys.map((key, index) => [key, values[index]]));
 	}
@@ -118,7 +120,8 @@ function clientAddressError(code) {
 return baseclass.extend({
 	logRows,
 	render: async function(initial, validateAddresses, nodeLabels, deviceNameHelp) {
-		const routeKeys = ['filter_aaaa', 'upstream', ...Object.keys(nodeLabels)];
+		const secondaryKeys = ['main2_ip', 'legacy2_ip'];
+		const routeKeys = ['filter_aaaa', 'upstream', ...Object.keys(nodeLabels).filter(key => !secondaryKeys.includes(key)), ...secondaryKeys];
 		let entries = selectedDevices(initial, routeKeys);
 		const table = new ui.Table(['设备', 'IPv4', 'MAC 地址', 'IPv6 策略', '操作'], { sortable: false });
 		const tableNode = table.render();
@@ -452,7 +455,7 @@ return baseclass.extend({
 				const value = mac.value.trim().replace(/-/g, ':').toUpperCase();
 				const policy = mode.value;
 				const route = routeSettings();
-				if (route && [route.main_ip, route.legacy_ip].some(value => value.includes(':'))) {
+				if (route && ['main_ip', 'main2_ip', 'legacy_ip', 'legacy2_ip'].some(key => route[key].includes(':'))) {
 					error.textContent = 'Xbox cn1、cn2 线路请填写公网 IPv4 节点。';
 					return;
 				}
@@ -551,7 +554,11 @@ return baseclass.extend({
 					ipv6_devices: Array.from(entries, ([ip, { mode, mac }]) =>
 						[ip, mac, mode].join('/')).join(','),
 					device_routes: Array.from(entries).filter(([, profile]) => profile.route)
-						.map(([ip, { route }]) => [ip, ...routeKeys.map(key => route[key])].join('/')).join(',')
+						.map(([ip, { route }]) => {
+							const shared = route.main_ip === route.main2_ip && route.legacy_ip === route.legacy2_ip;
+							const keys = shared ? routeKeys.slice(0, -2) : routeKeys;
+							return [ip, ...keys.map(key => route[key])].join('/');
+						}).join(',')
 				};
 			},
 			update: function(data) { state = data; },

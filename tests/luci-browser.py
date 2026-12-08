@@ -34,7 +34,8 @@ window.L = new LuCI({
 initial = {
     'running': True, 'enabled': True, 'dns_running': True, 'http_running': True,
     'router': '192.168.1.1', 'mode': 'redirect', 'client': '192.168.1.156',
-    'main_ip': '220.194.72.94', 'legacy_ip': '', 'log_mode': 'http', 'log_path': '0', 'filter_aaaa': '0',
+    'main_ip': '220.194.72.94', 'main2_ip': '220.194.72.94', 'legacy_ip': '', 'legacy2_ip': '',
+    'log_mode': 'http', 'log_path': '0', 'filter_aaaa': '0',
     'lan_ipv6_dns': '2001:db8::1\nfdaa:9067:4831::1\nfe80::1', 'lan_advertised_dns': 'fdaa:9067:4831::1',
     'wan6_state': 'present', 'ipv6_devices': '192.168.1.156/02:00:00:00:00:56/dns',
     'ipv6_dns_active': True, 'log': '17:14:20\tHTTP 302\t192.168.1.156\tassets1.xboxlive.com -> assets1.xboxlive.cn'
@@ -228,7 +229,7 @@ def hold_rpc(page, method):
 
 
 def field(page):
-    return page.locator('.xb-app').get_by_label('Xbox cn1 下载 IP')
+    return page.locator('.xb-app').get_by_label('Xbox CN1（assets1）下载 IP')
 
 
 def check_mobile_service(browser, theme):
@@ -851,7 +852,7 @@ with sync_playwright() as playwright:
     print('PASS: LuCI rejects an off-LAN device and validates the complete manual CDN list before adding')
     app.get_by_role('checkbox', name='选择 93.184.216.21').check()
     app.get_by_role('button', name='开始测速').click()
-    app.get_by_role('button', name='选用到 Xbox cn1').click()
+    app.get_by_role('button', name='选用到 Xbox CN1（assets1）').click()
     smoke.locator('#view > .cbi-page-actions').get_by_role('button', name='保存', exact=True).click()
     expect(smoke.get_by_text('已保存，等待应用。')).to_be_visible()
     assert not requests
@@ -896,12 +897,27 @@ with sync_playwright() as playwright:
     expect(app.get_by_text('服务运行中', exact=True)).to_be_visible(timeout=15000)
     expect(app.get_by_text('加速已暂停', exact=True)).to_be_hidden()
     print('PASS: the service page shows both DNS pause reasons and updates after automatic recovery')
+    smoke.goto(base_url + '/speed')
+    for source, group, label in [('cn1_2', 'main2', 'CN1（assets2）'), ('cn2_2', 'legacy2', 'CN2（dlassets2）')]:
+        app.get_by_label('在线 IP 来源').select_option(source)
+        app.get_by_role('checkbox', name='选择 93.184.216.21').check()
+        app.get_by_role('button', name='开始测速').click()
+        app.get_by_role('button', name=f'选用到 Xbox {label}').click()
+        assert state['_probes'][-1]['group'] == group
+    apply(smoke)
+    expect(smoke.get_by_text('已保存并应用。')).to_be_visible()
+    assert state['main2_ip'] == state['legacy2_ip'] == '93.184.216.21'
+    assert set(json.loads(requests[-1]['extra'])) == {'main2_ip', 'legacy2_ip'}
+    assert 'main_ip' not in requests[-1] and 'legacy_ip' not in requests[-1]
+    print('PASS: selecting secondary CDN probes updates only the respective secondary IP settings')
     smoke.close()
 
     budget_context = browser.new_context()
     budget_page = budget_context.new_page()
     budget_state = initial.copy()
-    budget_state['_probe_results'] = {'93.184.216.22': {'speed': '90000000'}}
+    budget_state['_probe_results'] = {
+        '93.184.216.22': {'speed': '90000000'},
+    }
     serve_luci(budget_page, bootstrap, budget_state, [], [])
     budget_page.goto(base_url + '/speed')
     budget_app = budget_page.locator('.xb-app')
@@ -1109,7 +1125,7 @@ with sync_playwright() as playwright:
     expect(node).to_be_hidden()
     routing.select_option('custom')
     upstream.fill('8.8.8.8')
-    cn1 = profile.get_by_label('Xbox cn1 下载 IP', exact=True)
+    cn1 = profile.get_by_label('Xbox CN1（assets1）下载 IP', exact=True)
     cn1.fill('2606:4700::1111')
     profile.get_by_role('button', name='确定', exact=True).click()
     expect(profile.get_by_role('alert')).to_have_text('Xbox cn1、cn2 线路请填写公网 IPv4 节点。')
