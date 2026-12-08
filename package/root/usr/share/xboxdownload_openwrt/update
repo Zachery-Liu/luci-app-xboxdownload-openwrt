@@ -153,12 +153,21 @@ publish_state() {
 	printf '%s %s %s\n' "$1" "$target" "${2:-}" > "$state.tmp" && mv -f "$state.tmp" "$state"
 }
 
+lock_update() {
+	if [ "$package_format" = apk ] && ! command -v flock >/dev/null 2>&1; then
+		# LuCI supplies ucode. Lock the inherited descriptor so the worker retains the same lock.
+		ucode -l fs -e 'const file = fs.fdopen(8, "w"); exit(file?.lock(ARGV[0] + "n") ? 0 : 1);' -- "$1"
+	else
+		flock -n "-$1" 8
+	fi
+}
+
 status() (
 	phase=idle
 	[ ! -f "$state" ] || read -r phase target error < "$state"
 	case "$phase" in
 		checking|downloading|verifying|installing)
-			if flock -n -s 8; then
+			if lock_update s; then
 				read -r phase target error < "$state"
 				case "$phase" in checking|downloading|verifying|installing) phase=failed; error=interrupted ;; esac
 			fi
@@ -181,7 +190,7 @@ start() (
 	target=$1
 	[ ! -f "$istore_meta" ] || { reply istore; return; }
 	valid_version "$target" || { reply invalid; return; }
-	flock -n -x 8 || { reply busy; return; }
+	lock_update x || { reply busy; return; }
 	mkdir -p "$RUNDIR" && : > "$update_log" && publish_state checking || { reply storage; return; }
 	# The worker keeps the lock and survives the package hook reloading rpcd.
 	setsid "$0" worker "$target" </dev/null >/dev/null 2>&1 &
@@ -249,6 +258,15 @@ worker() (
 		opkg update >> "$update_log" 2>&1 || { publish_state failed feeds; return; }
 		opkg install "$artifact" >> "$update_log" 2>&1 || { publish_state failed install; return; }
 	else
+		if ! command -v flock >/dev/null 2>&1; then
+			printf '%s\n' '未找到 flock，正在从系统软件源安装。' >> "$update_log"
+			if ! apk --wait 15 --update-cache add flock >> "$update_log" 2>&1 ||
+				! command -v flock >/dev/null 2>&1; then
+				printf '%s\n' '无法从系统软件源安装可用的 flock。' >> "$update_log"
+				publish_state failed install
+				return
+			fi
+		fi
 		apk --keys-dir "$keys_dir" --repositories-file /dev/null --no-network --wait 5 add "$artifact" >> "$update_log" 2>&1 ||
 			{ publish_state failed install; return; }
 	fi

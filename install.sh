@@ -53,12 +53,16 @@ hash_matches() {
 	actual=$(sha256sum < "$1") && [ "${actual%% *}" = "$2" ]
 }
 
+ipk_version() {
+	LC_ALL=C opkg status "$name" 2>/dev/null | awk -v state="$1" '
+		/^Version: / { version=$2 }
+		/^Status: / && $NF == state { print version; exit }
+	'
+}
+
 installed_version() {
 	if [ "$manager" = opkg ]; then
-		LC_ALL=C opkg status "$name" 2>/dev/null | awk '
-			/^Version: / { version=$2 }
-			/^Status: .* installed$/ { print version; exit }
-		'
+		ipk_version installed
 	else
 		LC_ALL=C apk query --from installed --fields version "$name" 2>/dev/null | sed -n 's/^Version: //p'
 	fi
@@ -120,6 +124,68 @@ verify_ipk() {
 	[ "$fields" = "$name $version all" ] || fail 'IPK 的包名、版本或架构与发布信息不一致。'
 }
 
+ipk_dependencies_installed() {
+	local dependencies packages
+	dependencies=$(printf '%s\n' "$info" | sed -n 's/^Depends: //p')
+	# configure does not resolve dependencies. This IPK declares plain package names.
+	packages=$(LC_ALL=C opkg status) || return 1
+	printf '%s\n' "$packages" | awk -v dependencies="$dependencies" '
+		BEGIN {
+			RS = ""; FS = "\n"
+			count = split(dependencies, required, / *, */)
+		}
+		/(^|\n)Status: [^\n]* installed(\n|$)/ {
+			for (i = 1; i <= NF; i++) {
+				if ($i ~ /^Package: /) available[substr($i, 10)] = 1
+				if ($i !~ /^Provides: /) continue
+				total = split(substr($i, 11), providers, / *, */)
+				for (j = 1; j <= total; j++) {
+					sub(/ .*/, "", providers[j])
+					available[providers[j]] = 1
+				}
+			}
+		}
+		END {
+			if (!count) exit 1
+			for (i = 1; i <= count; i++) {
+				if (required[i] ~ /^[a-zA-Z0-9.+_-]+$/ && (required[i] in available)) continue
+				print "未确认已安装的依赖：" required[i]
+				missing = 1
+			}
+			exit missing
+		}
+	'
+}
+
+ipk_can_configure() {
+	tar -xzOf "$artifact" ./control.tar.gz | tar -xzOf - ./postinst > "$work/ipk-postinst" || return 1
+	if ! cmp -s "$work/ipk-postinst" "/usr/lib/opkg/info/$name.postinst"; then
+		printf '%s\n' '已解包的后置脚本与验签通过的 IPK 不一致。' >&2
+		return 1
+	fi
+	ipk_dependencies_installed
+}
+
+install_ipk() {
+	local pending
+	pending=$(ipk_version unpacked)
+	# opkg install can configure an already unpacked version without resolving its dependencies.
+	if [ "$pending" != "$version" ]; then
+		[ "$feeds_ready" = 1 ] || opkg update || fail '无法更新 opkg 软件源。'
+		if opkg install "$artifact" && [ "$(ipk_version installed)" = "$version" ]; then
+			ipk_dependencies_installed >&2 || fail '无法确认 IPK 依赖已安装，请先解决上方报错。'
+			return 0
+		fi
+		pending=$(ipk_version unpacked)
+		[ -n "$pending" ] || fail 'IPK 安装失败，请查看上方的 opkg 输出。'
+	fi
+	[ "$pending" = "$version" ] && ipk_can_configure >&2 ||
+		fail "IPK 安装失败，版本 $pending 仍处于 unpacked。请先解决上方报错，再重新运行安装脚本。"
+	printf '%s\n' "  版本 $version 已解包，正在重新配置"
+	opkg configure "$name" && [ "$(ipk_version installed)" = "$version" ] ||
+		fail 'IPK 重新配置失败，请查看上方的 opkg 输出。'
+}
+
 install_apk() {
 	mkdir -p "$keys_dir" || fail '无法创建系统公钥目录。'
 	if [ -e "$trusted_key" ] || [ -L "$trusted_key" ]; then
@@ -128,6 +194,11 @@ install_apk() {
 		key_tmp=$(mktemp "$keys_dir/.xboxdownload-key.XXXXXX") || fail '无法写入项目公钥。'
 		cp "$work/keys/$key" "$key_tmp" && chmod 0644 "$key_tmp" && mv -f "$key_tmp" "$trusted_key" ||
 			fail '无法导入项目公钥。'
+	fi
+	if ! command -v flock >/dev/null 2>&1; then
+		printf '%s\n' '  未找到 flock，正在从系统软件源安装'
+		apk --wait 15 --update-cache add flock && command -v flock >/dev/null 2>&1 ||
+			fail '无法从系统软件源安装可用的 flock，请查看上方的 apk 输出。'
 	fi
 	apk --wait 15 add "$artifact" || fail 'APK 安装失败，请查看上方的 apk 输出。'
 }
@@ -240,8 +311,7 @@ install_main() {
 
 	step 5/5 "安装 $format"
 	if [ "$manager" = opkg ]; then
-		[ "$feeds_ready" = 1 ] || opkg update || fail '无法更新 opkg 软件源。'
-		opkg install "$artifact" || fail 'IPK 安装失败，请查看上方的 opkg 输出。'
+		install_ipk
 	else
 		install_apk
 	fi

@@ -38,7 +38,7 @@ if [ "$format" = ipk ]; then
 Package: $name
 Version: $version
 Architecture: all
-Depends: luci-base, dnsmasq, uhttpd, firewall4, curl, ca-bundle, uclient-fetch, openssl-util
+Depends: luci-base, dnsmasq, uhttpd, nftables, curl, ca-bundle, uclient-fetch, flock, openssl-util
 Installed-Size: 0
 Description: Lightweight Xbox Live CDN redirects and speed tests
 EOF
@@ -66,7 +66,7 @@ printf '/etc/config/xboxdownload_openwrt %s\n' "$(sha256sum "$stage/etc/config/x
 "$tool" mkpkg \
 	--info "name:$name" --info "version:$version" --info arch:noarch \
 	--info 'description:Lightweight Xbox Live CDN redirects and speed tests' \
-	--info 'depends:luci-base dnsmasq uhttpd firewall4 curl ca-bundle uclient-fetch' \
+	--info 'depends:luci-base dnsmasq uhttpd nftables curl ca-bundle uclient-fetch' \
 	--script "post-install:$project/package/post-install" \
 	--script "pre-upgrade:$project/package/pre-upgrade" \
 	--script "post-upgrade:$project/package/post-install" \

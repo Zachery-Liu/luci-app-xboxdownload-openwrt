@@ -325,6 +325,35 @@ diagnostic_export() {
 	printf '{"scope":"%s"}\n' "$1" | chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call export_diagnostic_log
 }
 
+nft_path=$(chroot "$root" sh -c 'command -v nft')
+mv "$root$nft_path" "$root$nft_path.real"
+cat > "$root$nft_path" <<'EOF'
+#!/bin/sh
+if [ "$1" = -c ] && [ "${3##*/}" = "$(cat /tmp/rejected-nft-rules)" ]; then
+	printf '%s\n' 'Error: nftables fixture rejected the rule' 'Kernel diagnostic: requested feature unavailable' >&2
+	exit 1
+fi
+[ "$1" != -f ] || touch /tmp/nft-rules-applied
+exec "$0.real" "$@"
+EOF
+chmod +x "$root$nft_path"
+nft add table ip xbox_test_unrelated
+nft add chain ip xbox_test_unrelated sentinel
+for rules in rules.nft bypass.nft; do
+	printf '%s\n' "$rules" > "$root/tmp/rejected-nft-rules"
+	run_init start || true
+	grep -Fxq "Invalid nftables rules ($rules)" "$run/error"
+	grep -Fxq 'Error: nftables fixture rejected the rule' "$run/error"
+	grep -Fxq 'Kernel diagnostic: requested feature unavailable' "$run/error"
+	diagnostic_export failed | grep -Fq 'Kernel diagnostic: requested feature unavailable'
+	test ! -e "$root/tmp/nft-rules-applied"
+	assert_rules_removed
+	nft list chain ip xbox_test_unrelated sentinel >/dev/null
+done
+mv "$root$nft_path.real" "$root$nft_path"
+nft delete table ip xbox_test_unrelated
+echo 'PASS: both nftables prechecks keep kernel errors in startup diagnostics and leave other rules untouched'
+
 chroot "$root" uci batch <<'EOF'
 set xboxdownload_openwrt.main.dns_port=25354
 commit xboxdownload_openwrt

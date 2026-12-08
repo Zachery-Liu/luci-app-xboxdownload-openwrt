@@ -308,9 +308,23 @@ write_firewall() {
 }
 
 report_error() {
+	local line
 	log_failed_start "${token:-}" "$1"
 	printf '%s\n' "$1" > "$RUNDIR/error"
+	if [ -n "${2:-}" ]; then
+		printf '%s\n' "$2" >> "$RUNDIR/error"
+		while IFS= read -r line; do
+			diagnostic_log "${token:-}" event "$line"
+		done <<-EOF
+		$2
+		EOF
+	fi
 	return 1
+}
+
+check_nft_rules() {
+	local detail
+	detail=$(nft -c -f "$RUNDIR/$1" 2>&1) || report_error "Invalid nftables rules ($1)" "$detail"
 }
 
 prepare_instance() {
@@ -329,6 +343,7 @@ start_service() {
 	remember_diagnostic_run current "$token" || diagnostic_log "$token" event 'Could not record the startup for log export'
 	diagnostic_log "$token" start 'Starting Xbox download helper'
 
+	command -v nft >/dev/null 2>&1 || { report_error 'nft command is missing'; return 1; }
 	lan_network || { report_error 'LAN IPv4 unavailable'; return 1; }
 	validation=$(validate_settings) || { report_error "Invalid settings: $validation"; return 1; }
 	DNS_PORT=${dns_port:-$DNS_PORT}
@@ -368,9 +383,9 @@ start_service() {
 		END { print (inherited || NR < split(clients, addresses, ",")) ? 1 : 0 }
 	' "$DNS_PROFILES")
 	write_firewall > "$RUNDIR/rules.nft" &&
-	write_firewall bypass > "$RUNDIR/bypass.nft" &&
-	nft -c -f "$RUNDIR/rules.nft" && nft -c -f "$RUNDIR/bypass.nft" ||
-		{ report_error 'Invalid nftables rules'; return 1; }
+	write_firewall bypass > "$RUNDIR/bypass.nft" ||
+		{ report_error 'Could not generate nftables rules'; return 1; }
+	check_nft_rules rules.nft && check_nft_rules bypass.nft || return 1
 
 	printf '%s %s\n' "$log_mode" "$log_path" > "$RUNDIR/http-log"
 	with_service_lock prepare_instance "$token" || { report_error 'Could not prepare the service instance'; return 1; }

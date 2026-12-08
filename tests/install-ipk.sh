@@ -62,7 +62,12 @@ CONTROL
 
 fixture_control curl
 cp "$root/bin/uclient-fetch" "$lab/curl/usr/bin/curl"
+fixture_control flock
 fixture_control openssl-util
+fixture_control firewall
+printf '%s\n' 'Provides: uci-firewall' 'Conflicts: firewall4' >> "$lab/firewall/CONTROL/control"
+mkdir -p "$lab/firewall/etc/init.d"
+printf '%s\n' 'Legacy firewall fixture' > "$lab/firewall/etc/init.d/firewall"
 # The isolated OpenWrt root uses musl. Bundle the runner's OpenSSL with its own loader.
 host_openssl=$(command -v openssl)
 runtime="$lab/openssl-util/usr/lib/test-openssl"
@@ -77,9 +82,10 @@ exec /usr/lib/test-openssl/$loader --library-path /usr/lib/test-openssl /usr/lib
 OPENSSL
 chmod 0755 "$lab/openssl-util/usr/bin/openssl"
 
-# A signed local feed lets real opkg update and resolve both dependencies offline.
+# The rootfs supplies the BusyBox flock applet. Its fixture supplies the package metadata.
+# A signed local feed lets real opkg resolve the dependencies offline.
 feed="$root/tmp/feed"
-for package in curl openssl-util; do "$IPK_TOOL" "$lab/$package" "$feed"; done
+for package in curl flock openssl-util firewall; do "$IPK_TOOL" "$lab/$package" "$feed"; done
 for file in "$feed"/*.ipk; do
 	tar -xzOf "$file" ./control.tar.gz | tar -xzOf - ./control
 	printf 'Filename: %s\nSize: %s\nSHA256sum: %s\n\n' "${file##*/}" \
@@ -171,6 +177,7 @@ rm "$root/tmp/github-api-403"
 echo 'PASS: signed IPK first install uses the fixed Release manifest when the GitHub API returns HTTP 403'
 test -x "$root/usr/bin/curl"
 test -x "$root/usr/bin/openssl"
+chroot "$root" opkg status flock | grep -Eq '^Status: .* installed$'
 test ! -e "$root/etc/apk/keys/$key"
 [ "$(stat -c '%u:%g %a' "$root/etc/config/xboxdownload_openwrt")" = '0:0 644' ]
 grep -Eq '^[1-9][0-9]+$' "$root/etc/xboxdownload_openwrt/installed-at"
@@ -240,3 +247,58 @@ if printf '%s\n' "$rules" | grep -Fq xboxdownload_openwrt; then
 	exit 1
 fi
 echo 'PASS: OpenWrt 24.10 verifies first install and upgrade, installs dependencies, preserves settings, and removes firewall rules'
+
+# Model the legacy firewall conflict in the isolated root while keeping the real nftables provider.
+chroot "$root" opkg --force-depends remove firewall4
+chroot "$root" opkg install firewall
+chroot "$root" opkg status firewall | grep -Eq '^Status: .* installed$'
+chroot "$root" opkg status nftables-json | grep -Eq '^Status: .* installed$'
+chroot "$root" nft --version
+config="$root/etc/config/xboxdownload_openwrt"
+cp "$config" "$lab/saved-config"
+printf '%s\n' 'invalid uci statement' > "$config"
+release "$2" "$asset" "$version"
+rm "$root/tmp/install-manifest.json"
+if chroot "$root" sh /tmp/install.sh > "$lab/recovery.log" 2>&1; then
+	echo 'A broken configuration was accepted during IPK installation' >&2
+	exit 1
+fi
+grep -Fq 'Could not read the main section of the Xbox Download UCI configuration.' "$lab/recovery.log"
+chroot "$root" opkg status "$name" | grep -Eq '^Status: .* unpacked$'
+
+# A signed, partially configured package must not be configured while a dependency is absent.
+cp "$lab/saved-config" "$config"
+chroot "$root" opkg --force-depends remove flock
+mv "$feed/flock_999-r0_all.ipk" "$lab/flock_999-r0_all.ipk"
+chroot "$root" sh -c 'command -v flock' >/dev/null
+if chroot "$root" sh /tmp/install.sh > "$lab/recovery.log" 2>&1; then
+	cat "$lab/recovery.log" >&2
+	echo 'An IPK with a missing dependency was accepted' >&2
+	exit 1
+fi
+grep -Fq '仍处于 unpacked' "$lab/recovery.log"
+grep -Fq '未确认已安装的依赖：flock' "$lab/recovery.log"
+chroot "$root" opkg status "$name" | grep -Eq '^Status: .* unpacked$'
+if grep -Eq '正在重新配置|安装完成' "$lab/recovery.log"; then
+	echo 'The installer retried configuration before the dependency was installed' >&2
+	exit 1
+fi
+# Installing flock also retries pending packages. Keep the plugin unpacked until the bootstrap retry.
+printf '%s\n' 'invalid uci statement' > "$config"
+mv "$lab/flock_999-r0_all.ipk" "$feed/flock_999-r0_all.ipk"
+chroot "$root" opkg install flock > "$lab/flock.log" 2>&1 ||
+	grep -Fq 'Could not read the main section of the Xbox Download UCI configuration.' "$lab/flock.log"
+chroot "$root" opkg status flock | grep -Eq '^Status: .* installed$'
+chroot "$root" opkg status "$name" | grep -Eq '^Status: .* unpacked$'
+cp "$lab/saved-config" "$config"
+chroot "$root" sh /tmp/install.sh > "$lab/recovery.log" 2>&1 || { cat "$lab/recovery.log"; exit 1; }
+grep -Fq "版本 $version 已解包，正在重新配置" "$lab/recovery.log"
+grep -Fq "安装完成  $version" "$lab/recovery.log"
+chroot "$root" opkg status "$name" | grep -Eq '^Status: .* installed$'
+if chroot "$root" opkg status firewall4 | grep -Eq '^Status: .* installed$'; then
+	echo 'The IPK brought firewall4 back into the legacy firewall fixture' >&2
+	exit 1
+fi
+grep -Fxq 'Legacy firewall fixture' "$root/etc/init.d/firewall"
+chroot "$root" opkg remove "$name"
+echo 'PASS: IPK recovery waits for dependencies and preserves the legacy firewall in a mixed nftables environment'
