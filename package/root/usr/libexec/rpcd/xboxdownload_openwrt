@@ -710,7 +710,7 @@ probe() {
 }
 
 case "$1:$2" in
-	list:) echo '{"status":{},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
+	list:) echo '{"status":{},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"dns_trace_start":{"address":""},"dns_trace_status":{"job":""},"nat_diagnostics":{"address":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
 	call:status) status ;;
 	call:clear_logs) clear_logs ;;
 	call:update_check|call:update_status) exec "$DATA/update" "${2#update_}" ;;
@@ -723,6 +723,20 @@ case "$1:$2" in
 		request=$(cat)
 		json_load "$request" || { result invalid; exit; }
 		configure "$request"
+		;;
+	call:dns_trace_start|call:dns_trace_status|dns_trace_worker:*)
+		. "$DATA/dns-trace.sh"
+		if [ "$1" = dns_trace_worker ]; then
+			dns_trace_worker "$2" "$3" "$4"
+		else
+			json_load "$(cat)" || { result invalid; exit; }
+			"$2"
+		fi
+		;;
+	call:nat_diagnostics)
+		. "$DATA/nat-diagnostics.sh"
+		json_load "$(cat)" || { result invalid; exit; }
+		nat_diagnostics
 		;;
 	call:configure_status|call:validate_addresses|call:validate_backup|call:probe|call:import_nodes|call:export_diagnostic_log)
 		json_load "$(cat)" || { result invalid; exit; }

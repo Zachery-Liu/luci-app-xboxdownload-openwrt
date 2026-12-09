@@ -6,6 +6,199 @@
 
 const getHints = rpc.declare({ object: 'luci-rpc', method: 'getHostHints', expect: { '': {} }, reject: true });
 const getLan = rpc.declare({ object: 'network.interface.lan', method: 'status', expect: { '': {} }, reject: true });
+const startDnsTrace = rpc.declare({ object: 'xboxdownload_openwrt', method: 'dns_trace_start', params: ['address'], reject: true });
+const getDnsTrace = rpc.declare({ object: 'xboxdownload_openwrt', method: 'dns_trace_status', params: ['job'], reject: true });
+const getNatDiagnostics = rpc.declare({ object: 'xboxdownload_openwrt', method: 'nat_diagnostics', params: ['address'], reject: true });
+
+const dnsTraceMessages = {
+	starting: '正在准备诊断…',
+	running: '请现在在 Xbox 上测试网络连接。诊断约 40 秒后结束。',
+	probing: '请求追踪结束，正在比较插件 DNS 和系统 DNS…',
+	blocked: '已确认防火墙拦截了此设备发往路由器的 DNS 请求。命中的规则或默认策略如下。',
+	reached: '已观察到接管后的 DNS 请求通过入站防火墙。',
+	system: '观察到 Xbox 的 DNS 请求通过防火墙抵达路由器的 53 端口。请核对当前接管规则和其他 DNS 重定向设置。',
+	seen: '收到 Xbox 发往路由器的 DNS 请求，尚未确认它到达哪个 DNS 端口。',
+	no_queries: '本次未观察到设备发往路由器的 DNS 请求。请核对 Xbox 的 DNS 地址，再重新测试网络连接。',
+	inactive: '请先保存并应用设备配置，再启动这台设备的加速。',
+	interrupted: 'DNS 接管状态发生变化，请在服务恢复后重新诊断。',
+	busy: '已有 DNS 接管诊断正在运行，请稍后再试。',
+	job_lost: '本次诊断结果已失效，请重新诊断。',
+	trace_failed: '无法完成 nftables 包追踪，请检查路由器是否支持此功能。'
+};
+
+async function diagnoseDns(address) {
+	const pendingPhases = ['starting', 'running', 'probing'];
+	const status = E('p', { role: 'status' }, [dnsTraceMessages.starting]);
+	const rule = E('pre', { hidden: true, style: 'white-space: pre-wrap; overflow-wrap: anywhere' });
+	const probes = E('section', { hidden: true });
+	let closed = false;
+	const close = button('关闭', 'neutral');
+	close.addEventListener('click', () => {
+		closed = true;
+		dialog.removeAttribute('aria-labelledby');
+		ui.hideModal();
+	});
+	const dialog = ui.showModal('DNS 接管诊断 · ' + address, [status, rule, probes, E('div', { class: 'right' }, [close])], 'xb-dns-modal');
+	dialog.firstElementChild.id = 'xb-dns-trace-title';
+	dialog.setAttribute('aria-labelledby', 'xb-dns-trace-title');
+	try {
+		let result = await startDnsTrace(address);
+		if (result.job) {
+			const job = result.job;
+			const deadline = Date.now() + 55000;
+			do {
+				result = await getDnsTrace(job);
+				if (closed) return;
+				if (!pendingPhases.includes(result.phase)) break;
+				status.textContent = dnsTraceMessages[result.phase];
+				await new Promise(resolve => setTimeout(resolve, 1000));
+			} while (!closed && Date.now() < deadline);
+		}
+		if (closed) return;
+		const phase = result.phase || result.error;
+		status.textContent = pendingPhases.includes(phase) ? '诊断等待超时，请稍后重试。' :
+			dnsTraceMessages[phase] || dnsTraceMessages.trace_failed;
+		if (phase === 'blocked' && result.rule) {
+			rule.textContent = result.rule;
+			rule.hidden = false;
+		}
+		if (result.listener) {
+			const testResult = host => host ? `成功（${host}）` : '测试域名未返回公网 IPv4';
+			probes.replaceChildren(E('h5', {}, '路由器本机 DNS 探测（IPv4）'), E('dl', { class: 'xb-diagnostic-facts' }, [
+				E('dt', {}, `插件监听 ${result.port}`), E('dd', {}, result.listener === 'ok' ? '本地探测有应答' : '未收到预期的本地应答'),
+				E('dt', {}, '插件 DNS 解析'), E('dd', {}, [testResult(result.plugin_host)]),
+				E('dt', {}, '系统 DNS 解析'), E('dd', {}, [testResult(result.system_host)])
+			]));
+			if (!result.plugin_host && result.system_host)
+				probes.append(E('p', {}, '系统 DNS 探测成功，建议检查这台设备使用的自定义上游或默认线路。'));
+			else if (!result.plugin_host && !result.system_host)
+				probes.append(E('p', {}, '两路探测均未成功，可先检查路由器的上游 DNS。'));
+			probes.hidden = false;
+		}
+	} catch (_) {
+		if (!closed) status.textContent = '无法读取 DNS 接管诊断结果，请重试。';
+	}
+}
+
+const natRouteSummary = {
+	lan: ['出口经 LAN', '路由器的出口走 LAN，可能是旁路由。请到 Xbox 实际使用的主路由查看 WAN。'],
+	private: ['私有 IPv4', '出口使用私有 IPv4，若经此接口上网，可能还经过上游路由器的 NAT。'],
+	shared: ['共享 IPv4', '出口使用共享 IPv4 地址段（100.64.0.0/10），存在运营商级 NAT（CGNAT）的迹象。'],
+	public: ['公网 IPv4', '出口使用公网 IPv4。端口能否从公网访问，仍需实测。'],
+	special: ['特殊用途 IPv4', '出口使用特殊用途 IPv4，仅凭此地址无法判断上游 NAT。'],
+	unavailable: ['出口待确认', '未能确定路由器的 IPv4 出口。']
+};
+
+const natWiki = 'https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/' + encodeURIComponent('NAT-连接排查');
+const xboxNatHelp = 'https://support.xbox.com/help/hardware-network/connect-network/xbox-one-nat-error';
+
+function natTroubleshooting(route, mappingsAvailable, hasMappings) {
+	if (route.via_lan)
+		return '先在 Xbox 的网络设置里核对默认网关，再登录对应的主路由检查 WAN IPv4 和 UPnP。';
+	switch (route.kind) {
+	case 'shared':
+		return '先在实际拨号的路由器上确认 WAN 地址。如果仍是 100.64.0.0/10，可向运营商确认是否使用 CGNAT，以及能否提供公网 IPv4。';
+	case 'private':
+		return '先查看上一级光猫或路由器是否也在做 NAT。若确认是双重 NAT，可参考 Xbox 双重 NAT 指南，核对哪台设备应负责路由。';
+	case 'public':
+		if (!mappingsAvailable)
+			return '先登录 Xbox 默认网关对应的路由器，查看 UPnP 服务状态和映射列表。';
+		if (!hasMappings)
+			return '先检查主路由上的 UPnP 服务是否在运行，以及 Xbox 所在 LAN 是否允许申请映射。重新测试 NAT 后再看映射列表。';
+		return '在 Xbox 的高级网络设置里核对备用端口选择，确认主路由上映射的目标 IP 和内网端口与主机一致，然后重新测试 NAT。';
+	default:
+		return '先核对 Xbox 的默认网关，并在对应路由器上确认 IPv4 WAN 已连接。';
+	}
+}
+
+function renderNatDetails(data, address) {
+	const route = data.route || {};
+	const [label, description] = natRouteSummary[route.via_lan ? 'lan' : route.kind] || natRouteSummary.unavailable;
+	const fields = [];
+	if (route.address) {
+		fields.push(E('dt', {}, '源地址'), E('dd', {}, E('code', {}, [route.address])),
+			E('dt', {}, '出口接口'), E('dd', {}, E('code', {}, [route.device])));
+		if (route.gateway) fields.push(E('dt', {}, '下一跳'), E('dd', {}, E('code', {}, [route.gateway])));
+	}
+	const mappings = data.mappings || [];
+	const mappingText = data.mappings_available ? '当前未发现指向此设备的 IPv4 自动端口映射。' :
+		'当前无法读取系统的 UPnP 映射链。旁路由或使用自定义防火墙时，可在主路由上查看。';
+	return [
+		E('section', { class: 'xb-nat-overview' }, [E('strong', {}, label), E('p', {}, [description])]),
+		E('div', { class: 'xb-nat-grid' }, [
+			E('section', { class: 'xb-nat-panel' }, [E('h5', {}, 'IPv4 出口'),
+				fields.length ? E('dl', { class: 'xb-diagnostic-facts' }, fields) : E('p', {}, '暂无可显示的路由信息。')]),
+			E('section', { class: 'xb-nat-panel' }, [E('h5', {}, '自动端口映射'),
+				mappings.length ? E('table', { class: 'xb-nat-mappings', 'aria-label': '自动端口映射' }, [
+					E('thead', {}, E('tr', {}, ['协议', '外网端口', '目标地址'].map(title => E('th', { scope: 'col' }, title)))),
+					E('tbody', {}, mappings.map(({ protocol, external, internal }) => E('tr', {}, [
+						E('td', {}, E('span', { class: 'xb-nat-protocol' }, [protocol])),
+						E('td', {}, E('code', {}, [String(external)])),
+						E('td', {}, E('code', {}, [address + ':' + internal]))
+					])))
+				]) : E('p', {}, [mappingText]),
+				...(data.mappings_truncated ? [E('p', {}, '仅显示前 32 条映射。')] : [])])
+		]),
+		E('section', { class: 'xb-nat-panel' }, [E('h5', {}, '连接检查步骤'), E('ol', { class: 'xb-nat-steps' }, [
+			E('li', {}, [E('strong', {}, '在 Xbox 上测试 NAT 类型'), E('p', {}, '设置 → 常规 → 网络设置 → 测试 NAT 类型')]),
+			E('li', {}, [E('strong', {}, '联机或派对语音遇到问题时'),
+				E('p', {}, [natTroubleshooting(route, data.mappings_available, mappings.length > 0)])])
+		])])
+	];
+}
+
+function diagnoseNat(address) {
+	const status = E('p', { role: 'status', class: 'xb-nat-status' });
+	const details = E('div', { class: 'xb-nat-details', hidden: true });
+	const refresh = button('重新检查', 'action');
+	const close = button('关闭', 'neutral');
+	const help = E('a', { href: xboxNatHelp, target: '_blank', rel: 'noopener noreferrer' }, 'Xbox NAT 帮助');
+	const docs = E('a', { href: natWiki, target: '_blank', rel: 'noopener noreferrer' }, 'NAT 连接排查（Wiki）');
+	let closed = false;
+	const dialog = ui.showModal('NAT 连接排查 · ' + address, [status, details,
+		E('div', { class: 'xb-nat-footer' }, [E('div', { class: 'xb-diagnostic-links' }, [docs, help]),
+			E('div', { class: 'xb-nat-actions' }, [refresh, E('div', { class: 'right' }, [close])])])], 'xb-nat-modal');
+	dialog.firstElementChild.id = 'xb-nat-diagnostics-title';
+	dialog.setAttribute('aria-labelledby', 'xb-nat-diagnostics-title');
+	close.addEventListener('click', () => {
+		closed = true;
+		dialog.removeAttribute('aria-labelledby');
+		ui.hideModal();
+	});
+	async function load() {
+		refresh.disabled = true;
+		details.hidden = true;
+		status.textContent = '正在读取路由和端口映射…';
+		help.href = xboxNatHelp;
+		help.textContent = 'Xbox NAT 帮助';
+		try {
+			const data = await getNatDiagnostics(address);
+			if (closed) return;
+			if (data.error === 'inactive') {
+				status.textContent = '请先保存并应用此设备的配置。';
+				return;
+			}
+			if (data.error) throw new Error(data.error);
+			const route = data.route || {};
+			if (!route.via_lan && route.kind === 'private') {
+				help.href = 'https://support.xbox.com/help/hardware-network/connect-network/double-nat-detected';
+				help.textContent = 'Xbox 双重 NAT 指南';
+			} else if (!route.via_lan && route.kind === 'public' && data.mappings_available && !data.mappings?.length) {
+				help.href = 'https://support.xbox.com/help/hardware-network/connect-network/upnp-not-successful';
+				help.textContent = 'Xbox UPnP 排查指南';
+			}
+			details.replaceChildren(...renderNatDetails(data, address));
+			details.hidden = false;
+			status.textContent = '';
+		} catch (_) {
+			if (!closed) status.textContent = '无法读取 NAT 连接信息，请重试。';
+		} finally {
+			refresh.disabled = false;
+		}
+	}
+	refresh.addEventListener('click', load);
+	load();
+}
 
 function ipNumber(address) {
 	const octets = typeof address === 'string' && address.split('.');
@@ -184,6 +377,7 @@ return baseclass.extend({
 			count.textContent = entries.size + ' / ' + maxDevices + ' 台';
 			add.disabled = entries.size >= maxDevices;
 			const savedPauses = new Set((state.paused_devices || '').split(/[\s,]+/));
+			const savedDevices = new Set((state.client || '').split(/[\s,]+/));
 			const rows = Array.from(entries, ([ip, profile]) => {
 				const device = discovered.get(ip);
 				const matches = movedAddresses(ip, profile.mac);
@@ -197,6 +391,12 @@ return baseclass.extend({
 					draw();
 				});
 				const remove = button('移除', 'remove', '移除设备 ' + ip);
+				const diagnose = button('DNS 接管诊断', 'action', 'DNS 接管诊断 ' + ip);
+				diagnose.hidden = !writable || !state.running || !savedDevices.has(ip) || savedPauses.has(ip);
+				diagnose.addEventListener('click', () => diagnoseDns(ip));
+				const nat = button('NAT 连接排查', 'action', 'NAT 连接排查 ' + ip);
+				nat.hidden = !savedDevices.has(ip);
+				nat.addEventListener('click', () => diagnoseNat(ip));
 				edit.addEventListener('click', () => openEditor(ip));
 				remove.addEventListener('click', () => {
 					entries.delete(ip);
@@ -209,7 +409,7 @@ return baseclass.extend({
 				const label = name || '未命名设备';
 				return [pauseStatus ? E('div', {}, [label, E('small', { class: 'xb-node' }, [pauseStatus])]) : label,
 					addressCell(ip, profile, matches), profile.mac || device?.mac || '—', policy,
-					E('div', { class: 'xb-row' }, [edit, pause, remove])];
+					E('div', { class: 'xb-row' }, [edit, pause, diagnose, nat, remove])];
 			});
 			table.update(rows, '尚未添加设备。').querySelectorAll('th[data-sortable-row]')
 				.forEach(th => th.removeAttribute('data-sortable-row'));
@@ -561,7 +761,12 @@ return baseclass.extend({
 						}).join(',')
 				};
 			},
-			update: function(data) { state = data; },
+			update: function(data) {
+				const changed = data.running !== state.running || data.client !== state.client ||
+					data.paused_devices !== state.paused_devices;
+				state = data;
+				if (changed) draw();
+			},
 			remapBackup,
 			restoreDraft: function(settings) {
 				entries = selectedDevices(settings, routeKeys);

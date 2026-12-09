@@ -124,6 +124,19 @@ def configure_reply(state, call, requests):
         if state.pop('_configure_status_timeout', False):
             return {'jsonrpc': '2.0', 'id': call['id'], 'result': [7]}
         data = {'pending': True} if state.pop('_pending_apply', False) else {'error': ''}
+    elif method == 'dns_trace_start':
+        assert args['address'] == '192.168.1.156'
+        state['_trace_active'] = True
+        data = {'job': 'trace-test'}
+    elif method == 'dns_trace_status':
+        assert args['job'] == 'trace-test'
+        if state.pop('_trace_active', False):
+            data = {'phase': 'running'}
+        else:
+            data = state['_trace_outcome']
+    elif method == 'nat_diagnostics':
+        assert args['address'] == '192.168.1.156'
+        data = state['_nat_diagnostics']
     elif method == 'validate_backup':
         settings = json.loads(args['settings'])
         data = {'error': 'client_subnet' if any(not lan_client(ip) for ip in
@@ -317,6 +330,92 @@ def check_mobile_service(browser, theme):
             assert 0 <= box['x'] <= width - size, (width, box)
     finally:
         device['name'] = device_name
+        page.close()
+
+
+def check_dns_trace(browser, theme):
+    page = browser.new_page()
+    rule = 'inet fw4 input rule udp dport 15353 drop comment "<b>test</b>" # handle 9 (verdict drop)'
+    state = dict(initial, _trace_outcome={'phase': 'blocked', 'rule': rule})
+    try:
+        serve_luci(page, theme, state, [], [])
+        page.goto(base_url + '/devices')
+        diagnose = page.get_by_role('button', name='DNS 接管诊断 192.168.1.156')
+        diagnose.click()
+        dialog = page.get_by_role('dialog', name='DNS 接管诊断 · 192.168.1.156')
+        expect(dialog.get_by_text('请现在在 Xbox 上测试网络连接。', exact=False)).to_be_visible()
+        expect(dialog.locator('pre')).to_be_hidden()
+        expect(dialog.locator('pre')).to_have_text(rule)
+        expect(dialog.locator('pre b')).to_have_count(0)
+        dialog.get_by_role('button', name='关闭').click()
+        state['_trace_outcome'] = {'phase': 'system', 'port': 15354, 'listener': 'ok',
+                                   'plugin_host': '', 'system_host': 'www.microsoft.com'}
+        diagnose.click()
+        expect(dialog.get_by_text('抵达路由器的 53 端口', exact=False)).to_be_visible()
+        expect(dialog.get_by_text('插件监听 15354', exact=True)).to_be_visible()
+        expect(dialog.get_by_text('系统 DNS 探测成功', exact=False)).to_be_visible()
+        expect(dialog.locator('pre')).to_be_hidden()
+        dialog.get_by_role('button', name='关闭').click()
+        state['_trace_outcome'] = {'phase': 'no_queries'}
+        diagnose.click()
+        expect(dialog.get_by_text('本次未观察到设备发往路由器的 DNS 请求。', exact=False)).to_be_visible()
+        expect(dialog.get_by_text('已确认防火墙拦截', exact=False)).to_have_count(0)
+    finally:
+        page.close()
+
+
+def check_nat_diagnostics(browser, theme):
+    page = browser.new_page()
+    state = dict(initial, running=False, paused_devices=initial['client'], _nat_diagnostics={
+        'route': {'kind': 'shared', 'device': 'pppoe-wan', 'address': '100.72.18.24'},
+        'mappings_available': True,
+        'mappings': [{'protocol': 'UDP', 'external': 3074, 'internal': 3074}]
+    })
+    try:
+        serve_luci(page, theme, state, [], [])
+        page.goto(base_url + '/devices')
+        diagnose = page.get_by_role('button', name='NAT 连接排查 192.168.1.156')
+        diagnose.click()
+        dialog = page.get_by_role('dialog', name='NAT 连接排查 · 192.168.1.156')
+        expect(dialog.get_by_text('100.72.18.24', exact=True)).to_be_visible()
+        expect(dialog.get_by_text('存在运营商级 NAT（CGNAT）的迹象', exact=False)).to_be_visible()
+        mapping = dialog.get_by_role('table', name='自动端口映射')
+        expect(mapping.get_by_role('columnheader')).to_have_text(['协议', '外网端口', '目标地址'])
+        expect(mapping.get_by_role('row').nth(1).get_by_role('cell')).to_have_text(['UDP', '3074', '192.168.1.156:3074'])
+        expect(dialog.get_by_text('可向运营商确认是否使用 CGNAT', exact=False)).to_be_visible()
+        expect(dialog.get_by_role('link', name='NAT 连接排查（Wiki）', exact=True)).to_have_attribute(
+            'href', 'https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/NAT-%E8%BF%9E%E6%8E%A5%E6%8E%92%E6%9F%A5')
+        state['_nat_diagnostics'] = {'route': {'kind': 'private', 'via_lan': True, 'device': 'br-lan',
+                                             'address': '192.168.1.1', 'gateway': '192.168.1.254'},
+                                     'mappings_available': False}
+        dialog.get_by_role('button', name='重新检查').click()
+        expect(dialog.get_by_text('路由器的出口走 LAN', exact=False)).to_be_visible()
+        expect(mapping).to_have_count(0)
+        expect(dialog.get_by_text('当前无法读取系统的 UPnP 映射链', exact=False)).to_be_visible()
+        expect(dialog.get_by_text('先在 Xbox 的网络设置里核对默认网关', exact=False)).to_be_visible()
+        dialog.get_by_role('button', name='关闭').click()
+        state['_nat_diagnostics'] = {'route': {'kind': 'private', 'device': 'wan', 'address': '192.168.8.2'}}
+        diagnose.click()
+        expect(dialog.get_by_text('先查看上一级光猫或路由器', exact=False)).to_be_visible()
+        expect(dialog.get_by_role('link', name='Xbox 双重 NAT 指南')).to_have_attribute(
+            'href', 'https://support.xbox.com/help/hardware-network/connect-network/double-nat-detected')
+        dialog.get_by_role('button', name='关闭').click()
+        state['_nat_diagnostics'] = {'route': {'kind': 'public', 'device': 'wan', 'address': '8.8.8.8'},
+                                     'mappings_available': True, 'mappings': []}
+        diagnose.click()
+        expect(dialog.get_by_text('Xbox 所在 LAN 是否允许申请映射', exact=False)).to_be_visible()
+        expect(dialog.get_by_role('link', name='Xbox UPnP 排查指南')).to_have_attribute(
+            'href', 'https://support.xbox.com/help/hardware-network/connect-network/upnp-not-successful')
+        state['_nat_diagnostics']['mappings'] = [{'protocol': 'UDP', 'external': 42000, 'internal': 3074}]
+        dialog.get_by_role('button', name='重新检查').click()
+        expect(dialog.get_by_text('目标 IP 和内网端口与主机一致', exact=False)).to_be_visible()
+        expect(mapping.get_by_role('row').nth(1).get_by_role('cell')).to_have_text(['UDP', '42000', '192.168.1.156:3074'])
+        expect(dialog.get_by_role('link', name='Xbox NAT 帮助', exact=True)).to_be_visible()
+        page.set_viewport_size({'width': 360, 'height': 740})
+        cards = dialog.locator('.xb-nat-grid > section')
+        assert cards.evaluate_all('(sections) => sections[0].getBoundingClientRect().bottom <= sections[1].getBoundingClientRect().top')
+        assert dialog.evaluate('(node) => node.scrollWidth <= node.clientWidth')
+    finally:
         page.close()
 
 
@@ -803,6 +902,10 @@ with sync_playwright() as playwright:
     print('PASS: both diagnostic scopes download the router reply independently of the log preview')
     check_mobile_service(browser, bootstrap)
     print('PASS: phone-width service fields fit and display full DNS addresses and device names')
+    check_dns_trace(browser, bootstrap)
+    print('PASS: DNS tracing displays a confirmed firewall rule as text and keeps no-traffic results distinct')
+    check_nat_diagnostics(browser, bootstrap)
+    print('PASS: NAT diagnostics distinguish shared IPv4 and LAN egress, and show selected-device mappings')
     check_listener_settings(browser, bootstrap)
     print('PASS: listener settings are reachable from the service error and retain a rejected draft')
     check_device_address_change(browser, bootstrap)
