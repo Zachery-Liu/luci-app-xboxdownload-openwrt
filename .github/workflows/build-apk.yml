@@ -56,6 +56,8 @@ jobs:
           echo "$RUNNER_TEMP/shellcheck-v0.11.0" >> "$GITHUB_PATH"
       - name: Check OpenWrt shell scripts
         run: python3 tests/check-shell.py
+      - name: Verify optional HTTP backend installation
+        run: sh tests/install-backends.sh
       - name: Install and run actionlint
         shell: bash
         run: |
@@ -82,7 +84,10 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y dnsutils iproute2 iputils-ping nftables openssl zstd
+          sudo apt-get install --no-install-recommends -y dnsutils iproute2 iputils-ping nftables openssl zstd nginx patchelf
+
+      - name: Verify nginx redirects and logging
+        run: python3 tests/nginx.py
 
       - name: Build and verify the APK
         shell: bash
@@ -130,7 +135,7 @@ jobs:
             'https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/download/v1.3.2/luci-app-xboxdownload-openwrt-1.3.2-r0.apk'
           sudo env OPENWRT_ROOTFS="$rootfs" APK_TOOL="$apk_tool" sh tests/install-package.sh dist/*.apk
           sudo env OPENWRT_ROOTFS="$rootfs" APK_TOOL="$apk_tool" LEGACY_APK="$legacy_apk" sh tests/update-package.sh
-          sudo env OPENWRT_ROOTFS="$rootfs" sh tests/reliability.sh
+          sudo env OPENWRT_ROOTFS="$rootfs" NGINX_TEST_BINARY=/usr/sbin/nginx sh tests/reliability.sh
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/ipv6-devices.sh
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/dns-trace.sh
 

@@ -160,6 +160,25 @@ assert_rpc_error device_routes configure '{"extra":"{\"device_routes\":\"192.0.2
 assert_rpc_error cdn_family configure '{"extra":"{\"device_routes\":\"192.0.2.2/0//2606:4700::1111///////\"}"}'
 assert_rpc_error ipv6_cdn configure '{"extra":"{\"device_routes\":\"192.0.2.3/0////2606:4700::1111/////\"}"}'
 assert_rpc_error ipv6_filter configure '{"extra":"{\"device_routes\":\"192.0.2.2/1//93.184.216.30///////\"}"}'
+assert_rpc_error http_backend configure '{"extra":"{\"http_backend\":\"invalid\"}"}'
+assert_rpc_error missing_nginx configure '{"extra":"{\"http_backend\":\"nginx\"}"}'
+assert_rpc_error nginx_path configure '{"extra":"{\"nginx_path\":\"/tmp/nginx\"}"}'
+assert_rpc_error nginx_path configure '{"extra":"{\"nginx_path\":\"/usr/sbin/nginx -t\"}"}'
+printf '%s\n' '#!/bin/sh' 'touch /tmp/incorrectly-executed' > "$root/usr/sbin/nginx"
+chmod +x "$root/usr/sbin/nginx"
+assert_rpc_error nginx_path configure '{"extra":"{\"nginx_path\":\"/usr/sbin/nginx\"}"}'
+[ ! -e "$root/tmp/incorrectly-executed" ]
+cp "$root/bin/busybox" "$root/usr/sbin/nginx"
+chmod 0777 "$root/usr/sbin/nginx"
+assert_rpc_error nginx_path configure '{"extra":"{\"nginx_path\":\"/usr/sbin/nginx\"}"}'
+chmod 0755 "$root/usr/sbin/nginx"
+assert_rpc_error nginx_path configure '{"extra":"{\"http_backend\":\"nginx\",\"nginx_path\":\"/opt/missing/nginx\"}"}'
+assert_rpc_error 'nginx could not start' configure '{"extra":"{\"http_backend\":\"nginx\"}"}'
+[ "$(uci_test get xboxdownload_openwrt.main.http_backend)" = auto ]
+rm "$root/usr/sbin/nginx"
+assert_rpc_error '' configure '{"extra":"{\"http_backend\":\"uhttpd\"}"}'
+[ "$(uci_test get xboxdownload_openwrt.main.http_backend)" = uhttpd ]
+assert_rpc_error '' configure '{"extra":"{\"http_backend\":\"auto\"}"}'
 before_backup=$(uci_test export xboxdownload_openwrt)
 rpc status </dev/null | python3 -c '
 import json, sys
@@ -169,6 +188,9 @@ keys = "client main_ip legacy_ip upstream probe_domain global_ip app_ip ps_ip ns
 settings = {key: status[key] for key in keys}
 variants = {
     "valid": settings,
+    "with_backend": dict(settings, http_backend="nginx"),
+    "bad_backend": dict(settings, http_backend="other"),
+    "bad_path": dict(settings, nginx_path="/usr/../tmp/nginx"),
     "off_lan": dict(settings, client="192.0.3.2", ipv6_devices="", device_routes=""),
     "bad_route": dict(settings, device_routes="192.0.2.2/0//2606:4700::1111///////"),
     "bad_type": dict(settings, filter_aaaa=0),
@@ -177,6 +199,9 @@ for name, value in variants.items():
     (Path(sys.argv[1]) / ("backup-" + name + ".json")).write_text(json.dumps({"settings": json.dumps(value)}))
 ' "$lab"
 assert_rpc_error '' validate_backup "$(cat "$lab/backup-valid.json")"
+assert_rpc_error '' validate_backup "$(cat "$lab/backup-with_backend.json")"
+assert_rpc_error http_backend validate_backup "$(cat "$lab/backup-bad_backend.json")"
+assert_rpc_error nginx_path validate_backup "$(cat "$lab/backup-bad_path.json")"
 assert_rpc_error client_subnet validate_backup "$(cat "$lab/backup-off_lan.json")"
 assert_rpc_error cdn_family validate_backup "$(cat "$lab/backup-bad_route.json")"
 assert_rpc_error invalid validate_backup "$(cat "$lab/backup-bad_type.json")"
@@ -436,7 +461,20 @@ chroot "$root" /usr/sbin/dnsmasq -k -C /dev/null --no-resolv --interface=br-xbte
 	--host-record=assets1.xboxlive.cn,93.184.216.60,2001:db8:4::60 --pid-file=/tmp/system-dns.pid &
 system_dns=$!
 children="$children $system_dns"
-sleep 0.5
+# Wait for both test resolvers before taking the plugin's initial origin snapshot.
+# A running dnsmasq process may still be waiting for its interface to come up.
+wait_dns_answer() {
+	local server=$1 host=$2 expected=$3 attempt answer
+	for attempt in $(seq 1 20); do
+		answer=$(dig +tries=1 +time=1 +short "@$server" "$host" A 2>/dev/null) || answer=
+		[ "$answer" != "$expected" ] || return 0
+		sleep 0.2
+	done
+	printf 'Test DNS %s did not return %s for %s\n' "$server" "$expected" "$host" >&2
+	return 1
+}
+wait_dns_answer 192.0.2.1 assets1.xboxlive.com 93.184.216.50
+wait_dns_answer 198.51.100.2 ordinary.test 93.184.216.41
 chroot "$root" sh /tmp/generate.sh
 chroot "$root" /usr/share/xboxdownload_openwrt/supervise dual-stack-test 192.0.2.1 redirect '' '[fe80::1%br-xbtest]:15353' '' 1 all &
 supervisor=$!

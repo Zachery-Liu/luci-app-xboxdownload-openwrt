@@ -272,7 +272,15 @@ if chroot "$root" /bin/uclient-fetch -O /tmp/api.json \
 fi
 grep -Fq 'HTTP 403' "$lab/api.log"
 rm "$root/tmp/github-api-requested"
-chroot "$root" sh /tmp/install.sh > "$lab/install.log"
+mv "$root/usr/sbin/uhttpd" "$lab/uhttpd"
+printf 'n\n' | chroot "$root" sh /tmp/install.sh > "$lab/install.log"
+grep -Fq '已跳过安装 uhttpd' "$lab/install.log"
+grep -Fq '暂时无法使用 HTTP 302' "$lab/install.log"
+grep -Fq '仅 DNS 选点' "$lab/install.log"
+[ ! -e "$root/usr/sbin/uhttpd" ]
+[ ! -e "$root/usr/sbin/nginx" ]
+[ "$(chroot "$root" uci get xboxdownload_openwrt.main.mode)" = redirect ]
+mv "$lab/uhttpd" "$root/usr/sbin/uhttpd"
 grep -Fq '已读取 Release 安装清单' "$lab/install.log"
 test ! -e "$root/tmp/github-api-requested"
 grep -Fxq '  [通过] 下载工具 uclient-fetch' "$lab/install.log"
@@ -291,6 +299,7 @@ printf '%s\n' --no-progress-meter --no-progress-meter --no-progress-meter --prog
 cmp "$lab/expected-meter" "$root/tmp/download-meter"
 grep -Fxq '  [通过] APK 项目签名' "$lab/install.log"
 grep -Fxq '[5/5] 安装 APK' "$lab/install.log"
+grep -Fq '自动模式将使用 uhttpd' "$lab/install.log"
 grep -Fxq "安装完成  $version" "$lab/install.log"
 cmp "$trusted_key" "$fixture_key"
 rpc update_status | grep -Eq '"current": *"1\.3\.3-r0"'

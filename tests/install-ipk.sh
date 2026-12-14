@@ -172,6 +172,7 @@ test ! -e "$root/usr/bin/curl"
 cp "$lab/valid.sig" "$root/tmp/remote.sig"
 chroot "$root" sh /tmp/install.sh > "$lab/bootstrap.log" 2>&1 || { cat "$lab/bootstrap.log"; exit 1; }
 grep -Fq '安装完成  0.0.0-r0' "$lab/bootstrap.log"
+grep -Fq '自动模式将使用 uhttpd' "$lab/bootstrap.log"
 grep -Fq '已读取 Release 安装清单' "$lab/bootstrap.log"
 test ! -e "$root/tmp/github-api-requested"
 rm "$root/tmp/github-api-403"

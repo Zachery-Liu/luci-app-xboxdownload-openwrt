@@ -21,6 +21,7 @@ function readBackup(text, keys, defaults) {
 		throw new Error('配置备份的格式或版本不受支持。');
 	const settings = data.settings;
 	const legacyDefaults = { paused_devices: '', dns_port: defaults.dns_port, http_port: defaults.http_port,
+		http_backend: defaults.http_backend, nginx_path: '',
 		main2_ip: settings?.main_ip, legacy2_ip: settings?.legacy_ip };
 	if (!settings || Object.keys(settings).some(key => !keys.includes(key)) ||
 	    !keys.every(key => typeof settings[key] === 'string' || Object.hasOwn(legacyDefaults, key) && !Object.hasOwn(settings, key)))

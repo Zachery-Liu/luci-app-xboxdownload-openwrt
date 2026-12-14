@@ -4,6 +4,7 @@
 . /lib/functions.sh
 . /lib/functions/network.sh
 . /usr/share/xboxdownload_openwrt/common.sh
+. /usr/share/xboxdownload_openwrt/http-backend.sh
 
 INIT=/etc/init.d/xboxdownload_openwrt
 
@@ -138,16 +139,19 @@ add_runtime_stats() {
 }
 
 add_runtime_listeners() {
-	local owner snapshot kind port address
+	local owner snapshot kind port detail
 	json_add_array listeners
 	if [ "$1" = true ] && owner=$(cat "$RUNDIR/owner" 2>/dev/null) && [ -n "$owner" ] &&
 		snapshot=$(cat "$owner.listeners" 2>/dev/null) && [ "$owner" = "$(cat "$RUNDIR/owner" 2>/dev/null)" ]; then
-		while read -r kind port address; do
+		while read -r kind port detail; do
 			[ -n "$port" ] || continue
 			json_add_object
 			json_add_string kind "$kind"
 			json_add_int port "$port"
-			[ -z "$address" ] || json_add_string address "$address"
+			case "$kind" in
+				http) [ -z "$detail" ] || json_add_string backend "$detail" ;;
+				device) json_add_string address "$detail" ;;
+			esac
 			json_close_object
 		done <<-EOF
 			$snapshot
@@ -171,7 +175,7 @@ add_dns_nat_conflict() {
 
 status() {
 	local key value routes wan6_state lan_ipv6_dns= advertised_dns= ipv6_block_active=0 ipv6_dns_active=0 instance
-	local saved_router previous_router
+	local saved_router previous_router nginx_binary
 	load_settings
 	lan_ip=
 	lan_dev=
@@ -211,6 +215,12 @@ status() {
 	fi
 
 	json_init
+	nginx_binary=$(resolve_nginx "$nginx_path") || nginx_binary=
+	json_add_string nginx_binary "$nginx_binary"
+	json_add_object http_backends
+	if [ -x /usr/sbin/uhttpd ]; then json_add_boolean uhttpd 1; else json_add_boolean uhttpd 0; fi
+	if [ -n "$nginx_binary" ]; then json_add_boolean nginx 1; else json_add_boolean nginx 0; fi
+	json_close_object
 	json_add_boolean running "$running"
 	[ "$enabled" = 1 ] && json_add_boolean enabled 1 || json_add_boolean enabled 0
 	[ "$dns" = true ] && json_add_boolean dns_running 1 || json_add_boolean dns_running 0
@@ -263,9 +273,11 @@ apply_service_state() {
 
 configure_settings() {
 	local validation previous previous_enabled extra key type apply_error rollback_error detail pause_supplied=0 client_supplied=0
-	local remaining removed previous_run diagnostic_run=''
+	local remaining removed previous_backend previous_path backend nginx_binary previous_run diagnostic_run=''
 	load_settings
 	previous_enabled=$enabled
+	previous_backend=${http_backend-auto}
+	previous_path=$nginx_path
 	json_get_vars extra
 	for key in client main_ip legacy_ip enabled; do
 		if json_get_type type "$key"; then
@@ -313,6 +325,22 @@ configure_settings() {
 	client=$(normalize_clients "$client")
 	ipv6_devices=$(normalize_ipv6_devices "$ipv6_devices")
 	paused_devices=$(normalize_paused_devices "$paused_devices")
+	# Reject an unavailable choice before interrupting a working listener.
+	if [ "$previous_backend" != "$http_backend" ] || [ "$previous_path" != "$nginx_path" ] ||
+		{ [ "$enabled" = 1 ] && ! all_devices_paused; }; then
+		nginx_binary=$(resolve_nginx "$nginx_path") || nginx_binary=
+		if [ "$previous_path" != "$nginx_path" ] && [ -n "$nginx_path" ] && [ -z "$nginx_binary" ]; then
+			result nginx_path
+			return
+		fi
+		backend=$(select_http_backend "$mode" "$http_backend" "$nginx_binary") || {
+			if [ -n "$nginx_path" ] && [ "$http_backend" != uhttpd ]; then result nginx_path; else result "missing_$http_backend"; fi
+			return
+		}
+		if [ "$backend" = nginx ] || { [ -n "$nginx_path" ] && [ "$previous_path" != "$nginx_path" ]; }; then
+			detail=$(nginx_build_flags "$nginx_binary") || { result "$detail"; return; }
+		fi
+	fi
 	previous=$(uci -q export xboxdownload_openwrt) || { result save; return; }
 
 	if ! write_settings; then
@@ -339,6 +367,10 @@ configure_settings() {
 			'Could not verify device DNS profiles') apply_error=dns_profile ;;
 			'LAN IPv6 unavailable') apply_error=lan_ipv6 ;;
 			"$HTTP_HEALTH_ERROR") apply_error=http_redirect ;;
+			'Invalid settings: nginx_path') apply_error=nginx_path ;;
+			'Missing HTTP backend: '*) apply_error="missing_$http_backend" ;;
+			'nginx HTTP rewrite module unavailable'|'nginx version not recognized'|'nginx could not start') apply_error=$detail ;;
+			'nginx configuration test failed') apply_error=nginx_config ;;
 			'DNS listener port '*' is in use'|'HTTP listener port '*' is in use'|'No free device DNS listener port'|\
 			'Could not start or verify DNS on port '*|'Could not start or verify HTTP on port '*) apply_error=$detail ;;
 			*) apply_error=start ;;
@@ -431,12 +463,12 @@ validate_backup() (
 	[ "${#settings}" -le 16384 ] && json_load "$settings" || { result invalid; return; }
 	load_settings
 	paused_devices=
-	# validate_settings reads the port defaults for backups created before ports were configurable.
+	# Older backups predate configurable ports and HTTP backends.
 	# shellcheck disable=SC2034
-	local dns_port=$DNS_PORT http_port=$HTTP_PORT
+	local dns_port=$DNS_PORT http_port=$HTTP_PORT http_backend=auto nginx_path=
 	for key in client main_ip legacy_ip $EXTRA_KEYS; do
 		case "$key" in
-			paused_devices|dns_port|http_port) json_get_type type "$key" || continue ;;
+			paused_devices|dns_port|http_port|http_backend|nginx_path) json_get_type type "$key" || continue ;;
 			main2_ip|legacy2_ip)
 				if ! json_get_type type "$key"; then
 					# validate_settings reads the backup's node settings by key.

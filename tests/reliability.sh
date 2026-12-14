@@ -529,9 +529,10 @@ chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call status | python3 -c '
 import json, sys
 status = json.load(sys.stdin)
 assert status["dns_port"] == "25400"
+assert status["http_backend"] == "auto" and status["http_backends"]["uhttpd"]
 assert status["listeners"] == [
     {"kind": "dns", "port": 25353},
-    {"kind": "http", "port": 25355},
+    {"kind": "http", "port": 25355, "backend": "uhttpd"},
     {"kind": "device", "port": 25356, "address": "192.0.2.2"},
 ]'
 chroot "$root" uci revert xboxdownload_openwrt
@@ -563,6 +564,73 @@ delete xboxdownload_openwrt.main.http_port
 delete xboxdownload_openwrt.main.device_routes
 commit xboxdownload_openwrt
 EOF
+# No web server is required in DNS-only mode.
+mv "$root/usr/sbin/uhttpd" "$lab/uhttpd"
+run_init start
+wait_value "$run/ready" "$(cat "$run/instance")"
+run_init stop
+assert_rules_removed
+chroot "$root" uci set xboxdownload_openwrt.main.mode=redirect
+chroot "$root" uci commit xboxdownload_openwrt
+run_init start || true
+grep -Fxq 'Missing HTTP backend: auto' "$run/error"
+assert_rules_removed
+
+if [ -n "${NGINX_TEST_BINARY:-}" ]; then
+	# Run the CI host's nginx in the OpenWrt namespace with its own libc.
+	lib="$root/tmp/nginx-test"
+	mkdir "$lib"
+	cp "$NGINX_TEST_BINARY" "$root/usr/sbin/nginx"
+	ldd "$NGINX_TEST_BINARY" | awk '$3 ~ /^\// { print $3 } $1 ~ /^\// { print $1 }' |
+		while read -r path; do cp -L "$path" "$lib/"; done
+	loader=$(patchelf --print-interpreter "$NGINX_TEST_BINARY")
+	patchelf --set-interpreter "/tmp/nginx-test/${loader##*/}" --force-rpath --set-rpath /tmp/nginx-test "$root/usr/sbin/nginx"
+	printf 'unrelated system configuration\n' > "$root/tmp/system-nginx.conf"
+	mkdir -p "$root/etc/nginx"
+	cp "$root/tmp/system-nginx.conf" "$root/etc/nginx/nginx.conf"
+	sed '/^install_main$/d' install.sh > "$root/tmp/report-http.sh"
+	printf '%s\n' report_http_backends >> "$root/tmp/report-http.sh"
+	for backend in auto nginx; do
+		if [ "$backend" = nginx ]; then
+			cp "$lab/uhttpd" "$root/usr/sbin/uhttpd"
+			mkdir -p "$root/opt/custom/sbin"
+			mv "$root/usr/sbin/nginx" "$root/opt/custom/sbin/nginx"
+			chroot "$root" uci set xboxdownload_openwrt.main.nginx_path=/opt/custom/sbin/nginx
+		fi
+		chroot "$root" uci set "xboxdownload_openwrt.main.http_backend=$backend"
+		chroot "$root" uci commit xboxdownload_openwrt
+		chroot "$root" sh /tmp/report-http.sh > "$lab/http-report"
+		if [ "$backend" = nginx ]; then
+			grep -Fq '当前已指定 nginx' "$lab/http-report"
+			grep -Fq '/opt/custom/sbin/nginx' "$lab/http-report"
+		else
+			grep -Fq '自动模式将使用 nginx' "$lab/http-report"
+		fi
+		count=$(cat "$run/stat-http" 2>/dev/null || printf 0)
+		run_init start
+		wait_value "$run/ready" "$(cat "$run/instance")"
+		chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call status | python3 -c '
+import json, sys
+status = json.load(sys.stdin)
+assert status["http_backends"] == {"nginx": True, "uhttpd": status["http_backend"] == "nginx"}, status
+assert status["nginx_binary"] == (status["nginx_path"] or "/usr/sbin/nginx"), status
+assert {"kind": "http", "port": 18080, "backend": "nginx"} in status["listeners"], status'
+		curl -fsS --noproxy '*' -H 'Host: assets2.xboxlive.com' -D - -o /dev/null 'http://192.0.2.1:18080/game?sig=%2F' |
+			grep -Fiq 'Location: http://assets2.xboxlive.cn/game?sig=%2F'
+		wait_value "$run/stat-http" "$((count + 1))"
+		run_init stop
+		assert_rules_removed
+		wait_value "$run/nginx/nginx.pid" ''
+		cmp "$root/tmp/system-nginx.conf" "$root/etc/nginx/nginx.conf"
+	done
+	chroot "$root" uci delete xboxdownload_openwrt.main.nginx_path
+	echo 'PASS: nginx alone and explicitly selected with uhttpd use a private supervised instance'
+else
+	mv "$lab/uhttpd" "$root/usr/sbin/uhttpd"
+fi
+chroot "$root" uci set xboxdownload_openwrt.main.mode=dns
+chroot "$root" uci set xboxdownload_openwrt.main.http_backend=auto
+chroot "$root" uci commit xboxdownload_openwrt
 kill -KILL "$procd_pid"
 wait "$procd_pid" 2>/dev/null || true
 echo 'PASS: custom listeners start, report conflicts, and skip reserved ports for device DNS'

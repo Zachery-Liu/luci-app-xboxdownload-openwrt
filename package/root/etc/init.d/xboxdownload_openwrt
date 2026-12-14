@@ -5,6 +5,7 @@ USE_PROCD=1
 
 . /lib/functions/network.sh
 . /usr/share/xboxdownload_openwrt/common.sh
+. /usr/share/xboxdownload_openwrt/http-backend.sh
 
 prepare_https_origins() {
 	resolve_https_origins /dev/null "$lan_ip" "$upstream" > "$HTTPS_ORIGINS"
@@ -147,7 +148,7 @@ prepare_dns_profiles() {
 }
 
 prepare_listener_configs() (
-	local occupied_ports attempt
+	local occupied_ports attempt detail
 	# Wait for the previous supervisor to close its listeners before checking for conflicts.
 	for attempt in 1 2 3 4 5; do
 		flock -xn 7 && break
@@ -162,6 +163,15 @@ prepare_listener_configs() (
 	if [ "$mode" = redirect ] && listener_port_in_use "$HTTP_PORT" http; then
 		report_error "HTTP listener port $HTTP_PORT is in use"
 		exit 1
+	fi
+	if [ "$backend" = nginx ]; then
+		if ! detail=$(prepare_nginx "$RUNDIR/nginx" "$nginx_binary" "$lan_ip" "$HTTP_PORT" "$DATA/domains" "$log_mode" "$log_path" 2>&1); then
+			case "$detail" in
+				'nginx HTTP rewrite module unavailable'|'nginx version not recognized'|'nginx could not start') report_error "$detail" ;;
+				*) diagnostic_log "$token" event "$detail"; report_error 'nginx configuration test failed' ;;
+			esac
+			exit 1
+		fi
 	fi
 	if ! { write_dns > "$RUNDIR/dnsmasq.conf" &&
 		/usr/sbin/dnsmasq --test -C "$RUNDIR/dnsmasq.conf" >/dev/null 2>&1 && prepare_dns_profiles; }; then
@@ -359,7 +369,7 @@ prepare_runtime_directory() {
 }
 
 start_service() {
-	local validation token dns_ipv6='' use_default_upstream
+	local validation token backend nginx_binary='' dns_ipv6='' use_default_upstream
 	prepare_runtime_directory || { report_error 'Could not prepare the runtime directory'; return 1; }
 	rm -f "$RUNDIR/error"
 	load_settings
@@ -375,8 +385,16 @@ start_service() {
 	validation=$(validate_settings) || { report_error "Invalid settings: $validation"; return 1; }
 	DNS_PORT=${dns_port:-$DNS_PORT}
 	HTTP_PORT=${http_port:-$HTTP_PORT}
+	if [ "$mode" = redirect ] && [ "${http_backend-auto}" != uhttpd ]; then
+		nginx_binary=$(resolve_nginx "$nginx_path") || nginx_binary=
+	fi
+	backend=$(select_http_backend "$mode" "$http_backend" "$nginx_binary") || {
+		[ -z "$nginx_path" ] || [ "$http_backend" = uhttpd ] || { report_error 'Invalid settings: nginx_path'; return 1; }
+		report_error "Missing HTTP backend: ${http_backend-auto}"
+		return 1
+	}
 	if [ "$mode" = redirect ]; then
-		diagnostic_log "$token" event "Configured DNS port $DNS_PORT and HTTP 302 port $HTTP_PORT"
+		diagnostic_log "$token" event "Configured DNS port $DNS_PORT and HTTP 302 port $HTTP_PORT ($backend)"
 	else
 		diagnostic_log "$token" event "Configured DNS port $DNS_PORT (DNS-only mode)"
 	fi
@@ -418,7 +436,7 @@ start_service() {
 	with_service_lock prepare_instance "$token" || { report_error 'Could not prepare the service instance'; return 1; }
 	procd_open_instance service
 	procd_set_param command "$DATA/supervise" "$token" "$lan_ip" "$mode" "$upstream" "$dns_ipv6" \
-		"$probe_domain" "$use_default_upstream" "$log_mode" "$DNS_PORT" "$HTTP_PORT"
+		"$probe_domain" "$use_default_upstream" "$log_mode" "$DNS_PORT" "$HTTP_PORT" "$backend" "$nginx_binary"
 	procd_set_param respawn 3600 1 5
 	procd_set_param term_timeout 3
 	procd_set_param stderr 1

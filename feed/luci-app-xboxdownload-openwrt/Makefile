@@ -20,11 +20,13 @@ define Package/$(PKG_NAME)
   TITLE:=Xbox Download Helper
   URL:=https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt
   PKGARCH:=all
-  DEPENDS:=+luci-base +dnsmasq +uhttpd +nftables +curl +ca-bundle +uclient-fetch +flock +!USE_APK:openssl-util
+  DEPENDS:=+luci-base +dnsmasq +nftables +curl +ca-bundle +uclient-fetch +flock +!USE_APK:openssl-util
 endef
 
 define Package/$(PKG_NAME)/description
   Select Xbox download CDN nodes and configure HTTP redirects per device.
+  Select uhttpd or nginx separately for redirects (uhttpd takes precedence).
+  DNS-only operation needs neither HTTP server.
 endef
 
 define Build/Prepare

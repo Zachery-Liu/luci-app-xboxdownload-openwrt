@@ -4,6 +4,8 @@
 
 DNS_PORT=${9:-$DNS_PORT}
 HTTP_PORT=${10:-$HTTP_PORT}
+backend=${11:-uhttpd}
+nginx_binary=${12:-}
 token=$1
 lan_ip=$2
 mode=$3
@@ -80,7 +82,7 @@ cleanup_listeners() {
 	[ -z "$http_pid" ] || kill "$http_pid" 2>/dev/null
 	[ -z "$stats_timer" ] || kill "$stats_timer" 2>/dev/null
 	if [ -n "$stats_pid" ]; then
-		wait $dns_pid 2>/dev/null
+		wait $dns_pid $http_pid 2>/dev/null
 		printf 'END dns stats\n' >&6
 		exec 6>&-
 	fi
@@ -101,6 +103,7 @@ guard_listeners() (
 	address6=${address6#\[}
 	address6=${address6%%%*}
 	awk -v path="$RUNDIR/stat-dns" -v initial="$(read_stat dns)" \
+		-v http_path="$RUNDIR/stat-http" -v http_initial="$(read_stat http)" \
 		-v lan4="$lan_ip" -v lan6="$address6" -v mode="$dns_log_mode" \
 		-f "$DATA/dns-stats.awk" < "$lease.dns-log" 7>&- &
 	stats_pid=$!
@@ -118,8 +121,13 @@ guard_listeners() (
 		done < "$DNS_PROFILES"
 	fi
 	if [ "$mode" = redirect ]; then
-		watch USR2 "HTTP 302 on port $HTTP_PORT" /usr/sbin/uhttpd -f -p "$lan_ip:$HTTP_PORT" \
-			-h "$DATA/http" -D -x /cgi-bin -E /cgi-bin/redirect -T 5 -t 5 -n 4 -N 32 6>&- 7>&- &
+		if [ "$backend" = nginx ]; then
+			. "$DATA/http-backend.sh"
+			watch USR2 "nginx on port $HTTP_PORT" exec_nginx "$RUNDIR/nginx" "$nginx_binary" >&6 6>&- 7>&- &
+		else
+			watch USR2 "HTTP 302 on port $HTTP_PORT" /usr/sbin/uhttpd -f -p "$lan_ip:$HTTP_PORT" \
+				-h "$DATA/http" -D -x /cgi-bin -E /cgi-bin/redirect -T 5 -t 5 -n 4 -N 32 6>&- 7>&- &
+		fi
 		http_pid=$!
 	fi
 	: > "$lease.started"
@@ -445,7 +453,7 @@ set_interception() {
 publish_listener_status() {
 	{
 		printf 'dns %s\n' "$DNS_PORT"
-		if [ "$mode" = redirect ]; then printf 'http %s\n' "$HTTP_PORT"; fi
+		if [ "$mode" = redirect ]; then printf 'http %s %s\n' "$HTTP_PORT" "$backend"; fi
 		if [ -s "$DNS_PROFILES" ]; then awk '{ print "device", $1, $2 }' "$DNS_PROFILES"; fi
 	} > "$lease.listeners.tmp" && mv -f "$lease.listeners.tmp" "$lease.listeners"
 }

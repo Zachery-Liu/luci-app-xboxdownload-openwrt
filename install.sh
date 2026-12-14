@@ -172,6 +172,7 @@ install_ipk() {
 	# opkg install can configure an already unpacked version without resolving its dependencies.
 	if [ "$pending" != "$version" ]; then
 		[ "$feeds_ready" = 1 ] || opkg update || fail '无法更新 opkg 软件源。'
+		feeds_ready=1
 		if opkg install "$artifact" && [ "$(ipk_version installed)" = "$version" ]; then
 			ipk_dependencies_installed >&2 || fail '无法确认 IPK 依赖已安装，请先解决上方报错。'
 			return 0
@@ -202,6 +203,139 @@ install_apk() {
 	fi
 	apk --wait 15 add "$artifact" || fail 'APK 安装失败，请查看上方的 apk 输出。'
 }
+
+web_listener_ports() {
+	# Linux reports listening TCP sockets in state 0A, with hexadecimal ports.
+	set -- /proc/net/tcp
+	[ ! -e /proc/net/tcp6 ] || set -- "$@" /proc/net/tcp6
+	awk '
+		FNR == 1 { if ($2 != "local_address") exit 1; tables++ }
+		toupper($4) == "0A" {
+			if ($2 ~ /:0050$/) http=1
+			if (toupper($2) ~ /:01BB$/) https=1
+		}
+		END {
+			if (tables != ARGC - 1) exit 1
+			if (http) printf "80"
+			if (http && https) printf "、"
+			if (https) printf "443"
+		}' "$@" 2>/dev/null
+}
+
+existing_uhttpd() {
+	local file
+	for file in /usr/sbin/uhttpd /etc/config/uhttpd /etc/init.d/uhttpd /etc/rc.d/[SK]*uhttpd; do
+		[ ! -e "$file" ] && [ ! -L "$file" ] || return 0
+	done
+	pidof uhttpd >/dev/null 2>&1
+}
+
+confirm_uhttpd() {
+	local answer ports
+	printf '%s\n' '  [提示] 没有可用的 HTTP 302 后端。'
+	if ! ports=$(web_listener_ports); then
+		printf '%s\n' '  [注意] 无法确认 TCP 80、443 端口是否空闲。'
+	elif [ -n "$ports" ]; then
+		printf '  [注意] TCP %s 已被占用，系统 uhttpd 启动时可能发生冲突。不会停止占用端口的服务。\n' "$ports"
+	fi
+	if [ "$1" = new ]; then
+		printf '%s\n' '  安装时系统 uhttpd 可能短暂监听 80、443。安装后将停止新服务并关闭其自启动，插件单独运行。'
+	else
+		printf '%s\n' '  检测到已有 uhttpd 服务或配置。系统可能自动启动该服务，安装脚本不会将其停用。'
+	fi
+	while :; do
+		printf '  是否从系统软件源安装 uhttpd？[Y/n] '
+		if ! IFS= read -r answer; then
+			printf '\n%s\n' '  未收到选择，已跳过安装 uhttpd。'
+			return 1
+		fi
+		case "$answer" in
+			''|[Yy]|[Yy][Ee][Ss]|是) return 0 ;;
+			[Nn]|[Nn][Oo]|否) printf '%s\n' '  已跳过安装 uhttpd。'; return 1 ;;
+			*) printf '%s\n' '  请按回车或输入 y 安装，输入 n 跳过。' ;;
+		esac
+	done
+}
+
+install_uhttpd() {
+	printf '%s\n' '  正在安装 uhttpd'
+	if [ "$manager" = opkg ]; then
+		[ "$feeds_ready" = 1 ] || opkg update || return 1
+		opkg install uhttpd || return 1
+	else
+		apk --wait 15 --update-cache add uhttpd || return 1
+	fi
+	[ -x /usr/sbin/uhttpd ] || return 1
+	# Only manage the init service added by this installation. The plugin
+	# supervises its own process and does not need the default web server.
+	if [ "$1" = new ] && [ -x /etc/init.d/uhttpd ]; then
+		/etc/init.d/uhttpd stop || printf '%s\n' '  [注意] 未能停止新安装的系统 uhttpd，请检查端口占用。'
+		/etc/init.d/uhttpd disable || printf '%s\n' '  [注意] 未能关闭系统 uhttpd 自启动，请检查启动项。'
+	fi
+	return 0
+}
+
+# Use the verified package's own discovery rules. Older releases only support uhttpd.
+report_http_backends() (
+	local mode preference path binary detail backend service_state
+	[ -r /usr/share/xboxdownload_openwrt/http-backend.sh ] || return 0
+	. /usr/share/xboxdownload_openwrt/http-backend.sh
+	mode=$(uci -q get xboxdownload_openwrt.main.mode) || mode=redirect
+	preference=$(uci -q get xboxdownload_openwrt.main.http_backend) || preference=auto
+	path=$(uci -q get xboxdownload_openwrt.main.nginx_path) || path=
+
+	printf '\n%s\n' 'HTTP 302 后端检查'
+	if [ -x /usr/sbin/uhttpd ]; then
+		printf '%s\n' '  uhttpd  已找到 /usr/sbin/uhttpd'
+	else
+		printf '%s\n' '  uhttpd  未找到'
+	fi
+	if binary=$(resolve_nginx "$path"); then
+		if detail=$(nginx_build_flags "$binary"); then
+			printf '  nginx   版本和编译选项检查通过 %s\n' "$binary"
+		else
+			case "$detail" in
+				'nginx HTTP rewrite module unavailable') detail='缺少 HTTP rewrite 模块' ;;
+				'nginx version not recognized') detail='无法识别 nginx 版本' ;;
+				*) detail='无法运行，请检查程序及依赖库' ;;
+			esac
+			printf '  nginx   %s %s\n' "$detail" "$binary"
+			binary=
+		fi
+	elif [ -n "$path" ]; then
+		printf '%s\n' '  nginx   指定的程序路径不存在或未通过权限和格式检查'
+	else
+		printf '%s\n' '  nginx   未找到可用程序'
+	fi
+
+	if [ "$mode" = dns ]; then
+		printf '%s\n' '  当前为「仅 DNS 选点」，无需 HTTP 后端。'
+	elif backend=$(select_http_backend "$mode" "$preference" "$binary"); then
+		if [ "$preference" = auto ]; then
+			printf '  自动模式将使用 %s。可在「设置 → 监听端口」切换。\n' "$backend"
+		else
+			printf '  当前已指定 %s，保留原设置。\n' "$backend"
+		fi
+	elif backend=$(select_http_backend redirect auto "$binary"); then
+		printf '  [提示] 指定的后端不可用。可在「设置 → 监听端口」改用 %s。\n' "$backend"
+	else
+		if existing_uhttpd; then service_state=existing; else service_state=new; fi
+		if confirm_uhttpd "$service_state"; then
+			# An administrator may have installed or configured uhttpd at the prompt.
+			if existing_uhttpd; then service_state=existing; fi
+			if install_uhttpd "$service_state"; then
+				passed '已安装 uhttpd'
+				if [ "$preference" = nginx ]; then
+					printf '%s\n' '  当前仍指定 nginx。请在「设置 → 监听端口」改用 uhttpd 或「自动」。'
+				fi
+				return 0
+			fi
+			printf '%s\n' '  [提示] 未能安装或验证 uhttpd，请检查上方输出。插件已安装。'
+		fi
+		printf '%s\n' '  [提示] 暂时无法使用 HTTP 302。可在「设置 → 默认线路」选择「仅 DNS 选点」。' \
+			'  如需跳转，请安装 uhttpd 或带 HTTP rewrite 模块的 nginx，也可在「设置 → 监听端口」指定 nginx 程序路径。'
+	fi
+)
 
 install_main() {
 	name=luci-app-xboxdownload-openwrt
@@ -317,6 +451,7 @@ install_main() {
 	fi
 	[ "$(installed_version)" = "$version" ] || fail '无法确认已安装的版本。'
 	passed "已核对安装版本 $version"
+	report_http_backends || printf '%s\n' '  [提示] HTTP 后端检查未完成，请在插件设置中查看组件状态。'
 
 	printf '\n'
 	separator

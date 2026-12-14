@@ -29,11 +29,11 @@ const exportDiagnosticLog = rpc.declare({
 	object: 'xboxdownload_openwrt', method: 'export_diagnostic_log', params: ['scope'], reject: true
 });
 const extraKeys = ['upstream', 'probe_domain', 'main2_ip', 'legacy2_ip', 'global_ip', 'app_ip', 'ps_ip', 'ns_ip', 'ea_ip', 'battle_ip',
-	'mode', 'filter_aaaa', 'dns_port', 'http_port', 'log_mode', 'log_path', 'ipv6_devices', 'device_routes', 'paused_devices'];
+	'mode', 'filter_aaaa', 'dns_port', 'http_port', 'http_backend', 'nginx_path', 'log_mode', 'log_path', 'ipv6_devices', 'device_routes', 'paused_devices'];
 const pendingKey = 'xboxdownload-openwrt.pending-settings';
 const serviceLogLimitKey = 'xboxdownload-openwrt.service-log-limit';
 const viewPath = 'admin/services/xboxdownload_openwrt';
-const settingDefaults = { mode: 'redirect', filter_aaaa: '0', dns_port: '15353', http_port: '18080', log_mode: 'http', log_path: '0' };
+const settingDefaults = { mode: 'redirect', filter_aaaa: '0', dns_port: '15353', http_port: '18080', http_backend: 'auto', log_mode: 'http', log_path: '0' };
 const modeLabels = { redirect: 'DNS + HTTP 302', dns: '仅 DNS 选点' };
 const dnsPauseNotices = {
 	unavailable: '上游 DNS 探测失败，已撤下加速接管。设备使用系统 DNS，探测恢复后自动继续。',
@@ -66,6 +66,15 @@ const errors = {
 	lan_ipv6: 'LAN 暂无可用的 IPv6 链路本地地址，已恢复原设置。',
 	dns_upstream: '无法验证普通域名的 DNS 转发，已恢复原设置。',
 	dns_profile: '独立 DNS 探测失败，已恢复原设置。请查看「插件日志」。',
+	http_backend: '请选择自动、uhttpd 或 nginx。',
+	missing_uhttpd: '未安装 uhttpd。请先安装，或将 HTTP 后端改为「自动」。',
+	missing_nginx: '未找到 nginx。请安装带 HTTP rewrite 模块的 nginx、指定程序路径，或将 HTTP 后端改为「自动」。',
+	nginx_path: '请检查 nginx 程序路径。请选择可执行的 ELF 二进制文件，文件和上级目录须归 root 所有，且组和其他用户不能写入。',
+	'nginx version not recognized': '无法从程序的 -V 输出识别 nginx 版本。请检查 nginx 程序路径。',
+	missing_auto: '请安装 uhttpd 或带 HTTP rewrite 模块的 nginx。已有 nginx 可手动指定程序路径。也可在「设置 → 默认线路」选择「仅 DNS 选点」。',
+	'nginx HTTP rewrite module unavailable': '当前 nginx 缺少 HTTP rewrite 模块，无法执行 302 跳转。请换用包含该模块的 nginx，或选择 uhttpd。',
+	'nginx could not start': '无法运行 nginx，请检查程序及其依赖库。',
+	nginx_config: 'nginx 独立配置检查失败。请查看「插件日志」中的具体原因。',
 	http_redirect: 'HTTP 302 跳转检查失败，已恢复原设置。',
 	start: '服务启动失败，已恢复原设置。请查看系统日志。',
 	stop: '无法确认服务已停止，已恢复原设置。',
@@ -95,6 +104,30 @@ const serviceErrors = {
 	'Supervisor exited unexpectedly; system DNS restored': '监督进程异常退出，已撤下接管规则。',
 	'Could not activate nftables rules': '无法启用转发规则，设备继续使用系统 DNS。'
 };
+
+const backendErrors = {
+	'Missing HTTP backend: auto': errors.missing_auto,
+	'Missing HTTP backend: uhttpd': errors.missing_uhttpd,
+	'Missing HTTP backend: nginx': errors.missing_nginx,
+	'Invalid settings: nginx_path': errors.nginx_path,
+	'nginx version not recognized': errors['nginx version not recognized'],
+	'nginx HTTP rewrite module unavailable': errors['nginx HTTP rewrite module unavailable'],
+	'nginx could not start': errors['nginx could not start'],
+	'nginx configuration test failed': errors.nginx_config
+};
+
+function httpBackendNotice(data) {
+	if (data.mode === 'dns' || data.running) return '';
+	const { uhttpd, nginx } = data.http_backends || {};
+	if (data.nginx_path && nginx === false && (data.http_backend === 'nginx' ||
+		(data.http_backend !== 'uhttpd' && uhttpd === false))) return errors.nginx_path;
+	if (uhttpd === false && nginx === false) return errors.missing_auto;
+	if (data.http_backend === 'uhttpd' && uhttpd === false) return errors.missing_uhttpd;
+	if (data.http_backend === 'nginx' && nginx === false) return errors.missing_nginx;
+	// A newly installed backend can resolve an earlier startup error without a restart.
+	if (data.http_backends && data.error?.startsWith('Missing HTTP backend: ')) return '';
+	return backendErrors[data.error] || '';
+}
 
 function listenerError(message) {
 	const inUse = /^(DNS|HTTP) listener port (\d+) is in use$/.exec(message);
@@ -257,6 +290,16 @@ return view.extend({
 			'默认 15353。需要独立 DNS 实例的设备会从后续空闲端口分配。', 'ports').datatype = 'range(1024,65535)';
 		option(settings, form.Value, 'http_port', 'HTTP 302 监听端口',
 			'默认 18080。所有设备共用，仅在「DNS + HTTP 302」模式下监听。', 'ports').datatype = 'range(1024,65535)';
+		const backend = option(settings, form.ListValue, 'http_backend', 'HTTP 后端',
+			'自动模式优先使用 uhttpd，未安装时使用 nginx。仅 DNS 选点时不启动 HTTP 后端。', 'ports');
+		backend.default = 'auto';
+		backend.value('auto', '自动');
+		backend.value('uhttpd', 'uhttpd');
+		backend.value('nginx', 'nginx');
+		option(settings, form.Value, 'nginx_path', 'nginx 程序路径',
+			'留空自动查找。手动指定时填写 /usr、/opt、/bin 或 /sbin 下名为 nginx 的可执行文件绝对路径，例如 /opt/sbin/nginx。程序需包含 HTTP rewrite 模块。', 'ports').placeholder = '自动查找，优先 /usr/sbin/nginx';
+		const backendStatus = E('div', { class: 'xb-overview-values' });
+		settings.taboption('ports', form.DummyValue, '_http_backends', 'HTTP 组件状态').renderWidget = () => backendStatus;
 		const runtimePorts = E('div', { class: 'xb-overview-values' });
 		settings.taboption('ports', form.DummyValue, '_runtime_ports', '当前监听端口').renderWidget = () => runtimePorts;
 		settings.taboption('config', form.DummyValue, '_config_backup', '配置文件').renderWidget = () => backupPanel.render({
@@ -387,6 +430,7 @@ return view.extend({
 		const overviewRoutes = E('div', { class: 'xb-overview-values' });
 		const editRoutes = E('button', { class: 'cbi-button cbi-button-action', type: 'button' }, ['编辑线路']);
 		const editPorts = E('button', { class: 'cbi-button cbi-button-action', type: 'button' }, ['修改监听端口']);
+		const editBackend = E('button', { class: 'cbi-button cbi-button-action', type: 'button' }, ['设置 HTTP 后端']);
 		const overviewCount = E('span', { class: 'xb-muted' });
 		const overviewEmpty = E('p', { class: 'xb-muted' }, ['尚未选择设备']);
 		const overviewPending = E('small', { class: 'xb-muted', hidden: true }, ['设备选择待保存']);
@@ -452,8 +496,16 @@ return view.extend({
 		}
 
 		function updateRuntimePorts() {
-			const listeners = (state.listeners || []).map(({ kind, port, address }) => {
-				if (kind === 'http') return `HTTP 302　${port} TCP`;
+			const active = state.listeners?.find(item => item.kind === 'http')?.backend;
+			showReadonlyValues(backendStatus, ['uhttpd', 'nginx'].map(name => {
+				const installed = state.http_backends?.[name];
+				const status = installed == null ? '未知' : name === 'nginx'
+					? (installed ? '已找到' : '未找到可用程序') : (installed ? '已安装' : '未安装');
+				const path = name === 'nginx' && state.nginx_binary ? ' · ' + state.nginx_binary : '';
+				return name + '　' + status + (active === name ? ' · 插件使用中' : '') + path;
+			}));
+			const listeners = (state.listeners || []).map(({ kind, port, address, backend }) => {
+				if (kind === 'http') return `HTTP 302${backend ? ' · ' + backend : ''}　${port} TCP`;
 				if (kind === 'dns') return `默认 DNS　${port} TCP/UDP`;
 				const name = devices.discoveredName(address);
 				const device = name ? `${name} (${address})` : address;
@@ -462,8 +514,9 @@ return view.extend({
 			showReadonlyValues(runtimePorts, listeners.length ? listeners : ['暂无已验证的监听端口']);
 		}
 
-		function updateRuntimeNotices(data, portError) {
+		function updateRuntimeNotices(data, portError, backendNotice) {
 			const notices = [];
+			if (backendNotice) notices.push(['HTTP 302 后端不可用', backendNotice, editBackend]);
 			if (portError) notices.push(['监听端口异常', portError, editPorts]);
 			const conflict = data.running ? data.dns_nat_conflict : null;
 			if (conflict) notices.push(['检测到 DNS 接管可能冲突',
@@ -503,11 +556,12 @@ return view.extend({
 			if (status.textContent !== serviceLabel) status.textContent = serviceLabel;
 			status.dataset.state = data.running ? 'running' : data.enabled ? 'pending' : 'stopped';
 			const portNotice = listenerError(data.error);
-			const notice = data.error ? portNotice ? '' : serviceErrors[data.error] || data.error :
+			const diagnostic = portNotice || Object.hasOwn(backendErrors, data.error);
+			const notice = data.error ? diagnostic ? '' : serviceErrors[data.error] || data.error :
 				!data.router ? '路由器的 LAN 接口没有可用的 IPv4 地址。' :
 				paused ? dnsPauseNotices[data.upstream_state] : '';
 			if (serviceError.textContent !== notice) serviceError.textContent = notice;
-			updateRuntimeNotices(data, portNotice);
+			updateRuntimeNotices(data, portNotice, httpBackendNotice(data));
 			updateRuntimePorts();
 			const routes = Object.entries(nodeLabels).filter(([key]) => data[key]).map(([key, label]) => `${label}　${data[key]}`);
 			showReadonlyValues(overviewRoutes, [modeLabels[data.mode] || modeLabels.redirect, ...(routes.length ? routes : ['下载节点自动解析'])]);
@@ -586,9 +640,11 @@ return view.extend({
 				}
 				if (typeof response?.error !== 'string') throw new Error('Invalid configuration reply');
 				if (response.error !== '') {
-				const portNotice = listenerError(response.error);
-				notify(portNotice ? portNotice + '已恢复原设置。' : errors[response.error] || '参数无效或服务暂时不可用。');
-				if (portNotice || ['dns_port', 'http_port', 'listener_ports'].includes(response.error)) openSettings('ports');
+					const portNotice = listenerError(response.error);
+					notify(portNotice ? portNotice + '已恢复原设置。' : errors[response.error] || '参数无效或服务暂时不可用。');
+					if (portNotice || ['dns_port', 'http_port', 'listener_ports', 'http_backend', 'nginx_path', 'missing_auto',
+						'missing_uhttpd', 'missing_nginx', 'nginx_config', 'nginx HTTP rewrite module unavailable',
+						'nginx could not start', 'nginx version not recognized'].includes(response.error)) openSettings('ports');
 					if (response.error === 'rollback' || response.error === 'rollback_rules')
 						await getStatus().then(update, () => {});
 					return false;
@@ -817,6 +873,7 @@ return view.extend({
 		}
 		editRoutes.addEventListener('click', () => openSettings('routes'));
 		editPorts.addEventListener('click', () => openSettings('ports'));
+		editBackend.addEventListener('click', () => openSettings('ports'));
 		goSpeed.addEventListener('click', function() {
 			openTab('speed');
 			speed.element.querySelector('[data-tab="speed-nodes"] > a')?.click();

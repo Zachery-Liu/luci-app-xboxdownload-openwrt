@@ -33,6 +33,7 @@ window.L = new LuCI({
 </script></body></html>'''
 initial = {
     'running': True, 'enabled': True, 'dns_running': True, 'http_running': True,
+    'http_backends': {'uhttpd': True, 'nginx': False},
     'router': '192.168.1.1', 'mode': 'redirect', 'client': '192.168.1.156',
     'main_ip': '220.194.72.94', 'main2_ip': '220.194.72.94', 'legacy_ip': '', 'legacy2_ip': '',
     'log_mode': 'http', 'log_path': '0', 'filter_aaaa': '0',
@@ -419,6 +420,45 @@ def check_nat_diagnostics(browser, theme):
         page.close()
 
 
+def check_backend_notice(browser, theme):
+    page = browser.new_page(viewport={'width': 320, 'height': 800})
+    state = dict(initial, enabled=False, running=False, client='', ipv6_devices='',
+                 http_backends={'uhttpd': False, 'nginx': False})
+    requests = []
+    serve_luci(page, theme, state, requests, [])
+    page.goto(base_url + '/service')
+    warning = page.get_by_role('region', name='服务诊断提示').locator('.alert-message.warning')
+    expect(warning.get_by_role('heading')).to_have_text('HTTP 302 后端不可用')
+    expect(warning).to_contain_text('请安装 uhttpd 或带 HTTP rewrite 模块的 nginx')
+    expect(warning).to_contain_text('仅 DNS 选点')
+    assert warning.evaluate('(node) => node.scrollWidth <= node.clientWidth')
+    warning.get_by_role('button', name='设置 HTTP 后端').click()
+    expect(page.get_by_label('HTTP 后端', exact=True)).to_be_visible()
+    state.update(http_backend='nginx', http_backends={'uhttpd': True, 'nginx': False},
+                 error='Missing HTTP backend: nginx')
+    page.goto(base_url + '/service')
+    expect(warning).to_contain_text('未找到 nginx')
+    expect(page.locator('.xb-error')).to_be_empty()
+    state['http_backends']['nginx'] = True
+    page.reload()
+    expect(page.get_by_text('服务已停止', exact=True)).to_be_visible()
+    expect(warning).to_have_count(0)
+    state.update(error='nginx HTTP rewrite module unavailable')
+    page.reload()
+    expect(warning).to_contain_text('缺少 HTTP rewrite 模块')
+    expect(page.locator('.xb-error')).to_be_empty()
+    state['http_backends']['nginx'] = False
+    for mode, backend in [('redirect', 'auto'), ('dns', 'nginx')]:
+        state.update(mode=mode, http_backend=backend, error='')
+        if mode == 'dns':
+            state['http_backends'] = {'uhttpd': False, 'nginx': False}
+        page.reload()
+        expect(page.get_by_text('服务已停止', exact=True)).to_be_visible()
+        expect(warning).to_have_count(0)
+    assert not requests
+    page.close()
+
+
 def check_listener_settings(browser, theme):
     page = browser.new_page()
     state = dict(initial, running=False, error='DNS listener port 15353 is in use')
@@ -432,6 +472,12 @@ def check_listener_settings(browser, theme):
     dns_port = settings.get_by_label('DNS 起始端口')
     expect(dns_port).to_have_value('15353')
     expect(settings.get_by_label('HTTP 302 监听端口')).to_have_value('18080')
+    backend = settings.get_by_label('HTTP 后端', exact=True)
+    expect(backend).to_have_value('auto')
+    path = settings.get_by_label('nginx 程序路径', exact=True)
+    expect(path).to_have_value('')
+    expect(settings.get_by_text('uhttpd　已安装', exact=True)).to_be_visible()
+    expect(settings.get_by_text('nginx　未找到可用程序', exact=True)).to_be_visible()
     expect(settings.get_by_text('暂无已验证的监听端口')).to_be_visible()
     dns_port.fill('25353')
     settings.get_by_role('link', name='DNS 设置', exact=True).click()
@@ -444,9 +490,27 @@ def check_listener_settings(browser, theme):
     expect(dns_port).to_have_value('25353')
     dns_port.fill('25354')
     state.pop('error')
-    state.update(running=True, listeners=[
+    backend.select_option('nginx')
+    state['_configure_error'] = 'missing_nginx'
+    apply(page)
+    expect(page.get_by_text('未找到 nginx。请安装带 HTTP rewrite 模块的 nginx', exact=False)).to_be_visible()
+    expect(backend).to_have_value('nginx')
+    path.fill('/tmp/nginx')
+    state['_configure_error'] = 'nginx_path'
+    apply(page)
+    expect(page.get_by_text('请检查 nginx 程序路径。', exact=False)).to_be_visible()
+    expect(path).to_have_value('/tmp/nginx')
+    path.fill('/opt/sbin/nginx')
+    state['_configure_error'] = 'nginx version not recognized'
+    apply(page)
+    expect(page.get_by_text('无法从程序的 -V 输出识别 nginx 版本。', exact=False)).to_be_visible()
+    state['_configure_error'] = 'nginx HTTP rewrite module unavailable'
+    apply(page)
+    expect(page.get_by_text('当前 nginx 缺少 HTTP rewrite 模块', exact=False)).to_be_visible()
+    assert state.get('http_backend', 'auto') == 'auto'
+    state.update(running=True, nginx_binary='/opt/sbin/nginx', http_backends={'uhttpd': True, 'nginx': True}, listeners=[
         {'kind': 'dns', 'port': 25354},
-        {'kind': 'http', 'port': 18080},
+        {'kind': 'http', 'port': 18080, 'backend': 'nginx'},
         {'kind': 'device', 'address': '192.168.1.156', 'port': 25356},
         {'kind': 'device', 'address': '192.168.1.157', 'port': 25357}
     ])
@@ -454,11 +518,21 @@ def check_listener_settings(browser, theme):
     expect(page.get_by_text('已保存并应用。')).to_be_visible()
     page.reload()
     settings.get_by_role('link', name='监听端口', exact=True).click()
+    expect(backend).to_have_value('nginx')
+    expect(path).to_have_value('/opt/sbin/nginx')
+    expect(settings.get_by_text('nginx　已找到 · 插件使用中 · /opt/sbin/nginx', exact=True)).to_be_visible()
+    expect(settings.get_by_text('uhttpd　已安装', exact=True)).to_be_visible()
+    expect(settings.get_by_text('HTTP 302 · nginx　18080 TCP')).to_be_visible()
     expect(settings.get_by_text('独立 DNS · Xbox (192.168.1.156)　25356 TCP/UDP')).to_be_visible()
     expect(settings.get_by_text('独立 DNS · 192.168.1.157　25357 TCP/UDP')).to_be_visible()
     dns_port.fill('25400')
     expect(settings.get_by_text('默认 DNS　25354 TCP/UDP')).to_be_visible()
-    assert requests == [{'extra': '{"dns_port":"25353"}'}, {'extra': '{"dns_port":"25354"}'}], requests
+    assert all(set(req) == {'extra'} for req in requests), requests
+    assert [json.loads(req['extra']) for req in requests] == (
+        [{'dns_port': '25353'}, {'dns_port': '25354', 'http_backend': 'nginx'}] +
+        [{'dns_port': '25354', 'http_backend': 'nginx', 'nginx_path': value}
+         for value in ['/tmp/nginx', '/opt/sbin/nginx', '/opt/sbin/nginx', '/opt/sbin/nginx']]
+    ), requests
     page.close()
 
 
@@ -704,6 +778,8 @@ def check_config_backup(browser, theme):
     settings.pop('paused_devices')
     settings.pop('dns_port')
     settings.pop('http_port')
+    assert settings.pop('http_backend') == 'auto'
+    assert settings.pop('nginx_path') == ''
     select_file(dict(backup, settings=settings))
     expect(dialog.get_by_text('校验通过。')).to_be_visible()
     expect(dialog.get_by_text('设备 IPv4：192.168.1.155')).to_be_visible()
@@ -906,6 +982,7 @@ with sync_playwright() as playwright:
     print('PASS: DNS tracing displays a confirmed firewall rule as text and keeps no-traffic results distinct')
     check_nat_diagnostics(browser, bootstrap)
     print('PASS: NAT diagnostics distinguish shared IPv4 and LAN egress, and show selected-device mappings')
+    check_backend_notice(browser, bootstrap)
     check_listener_settings(browser, bootstrap)
     print('PASS: listener settings are reachable from the service error and retain a rejected draft')
     check_device_address_change(browser, bootstrap)

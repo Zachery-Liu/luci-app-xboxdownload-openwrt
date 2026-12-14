@@ -32,7 +32,7 @@ HTTPS_ORIGINS="$RUNDIR/https-origins"
 DNS_PROFILES="$RUNDIR/dns-profiles"
 NODE_KEYS="main_ip legacy_ip global_ip app_ip ps_ip ns_ip ea_ip battle_ip main2_ip legacy2_ip"
 LEGACY_IPV6_KEYS="ipv6_dns ipv6_block ipv6_block_ip ipv6_block_mac"
-EXTRA_KEYS="upstream probe_domain global_ip app_ip ps_ip ns_ip ea_ip battle_ip mode filter_aaaa dns_port http_port log_mode log_path ipv6_devices device_routes paused_devices main2_ip legacy2_ip"
+EXTRA_KEYS="upstream probe_domain global_ip app_ip ps_ip ns_ip ea_ip battle_ip mode filter_aaaa dns_port http_port http_backend nginx_path log_mode log_path ipv6_devices device_routes paused_devices main2_ip legacy2_ip"
 SETTINGS_KEYS="enabled client main_ip legacy_ip $EXTRA_KEYS"
 
 diagnostic_log() {
@@ -354,6 +354,7 @@ load_settings() {
 			mode) default=redirect ;;
 			dns_port) default=$DNS_PORT ;;
 			http_port) default=$HTTP_PORT ;;
+			http_backend) default=auto ;;
 			log_mode) default=http ;;
 			ipv6_devices) default=legacy ;;
 		esac
@@ -390,6 +391,8 @@ valid_dns_nat_priority() {
 validate_settings() {
 	local key value normalized saved
 	case "$mode" in redirect|dns) ;; *) printf invalid; return 1 ;; esac
+	case "${http_backend-auto}" in auto|uhttpd|nginx) ;; *) printf http_backend; return 1 ;; esac
+	[ -z "${nginx_path:-}" ] || valid_nginx_path "$nginx_path" || { printf nginx_path; return 1; }
 	case "$log_mode" in off|http|all) ;; *) printf invalid; return 1 ;; esac
 	valid_listener_port "${dns_port-$DNS_PORT}" || { printf dns_port; return 1; }
 	valid_listener_port "${http_port-$HTTP_PORT}" || { printf http_port; return 1; }
