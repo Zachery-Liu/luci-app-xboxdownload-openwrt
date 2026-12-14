@@ -288,7 +288,8 @@ return view.extend({
 		const mode = option(settings, form.ListValue, 'mode', '服务模式', null, 'routes');
 		mode.default = 'redirect';
 		for (const [key, label] of Object.entries(modeLabels)) mode.value(key, label);
-		const deployment = option(settings, form.ListValue, 'deployment', '部署模式', null, 'routes');
+		const deployment = option(settings, form.ListValue, 'deployment', '部署模式',
+			'旁路由模式为试验性功能。若 Xbox 登录或下载异常，请先恢复原来的 DNS 设置。', 'routes');
 		deployment.default = 'gateway';
 		for (const [key, label] of Object.entries(deploymentLabels)) deployment.value(key, label);
 		option(settings, form.Value, 'alias_start', '独立 IP 起始地址',
@@ -409,6 +410,7 @@ return view.extend({
 		]));
 		const backendRow = settingsForm.querySelector('[data-name="_http_backends"]');
 		const deploymentRow = settingsForm.querySelector('[data-name="deployment"]');
+		const sideRouterNotice = deploymentRow.querySelector('.cbi-value-description');
 		const aliasRow = settingsForm.querySelector('[data-name="alias_start"]');
 		const goSpeed = E('button', { class: 'cbi-button cbi-button-action', type: 'button' }, ['去测速选节点']);
 		widgets.mode.node.parentElement.classList.add('xb-row');
@@ -497,6 +499,7 @@ return view.extend({
 		function updateControls() {
 			const settings = fields();
 			deploymentRow.hidden = settings.mode !== 'redirect';
+			sideRouterNotice.hidden = settings.deployment !== 'shared' && settings.deployment !== 'aliases';
 			aliasRow.hidden = !usesIndependentIPs(settings);
 			const selected = devices.selected();
 			const hasDevices = selected.length > 0;
