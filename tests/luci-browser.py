@@ -430,10 +430,11 @@ def check_backend_notice(browser, theme):
     warning = page.get_by_role('region', name='服务诊断提示').locator('.alert-message.warning')
     expect(warning.get_by_role('heading')).to_have_text('HTTP 302 后端不可用')
     expect(warning).to_contain_text('请安装 uhttpd 或带 HTTP rewrite 模块的 nginx')
-    expect(warning).to_contain_text('仅 DNS 选点')
+    expect(warning).to_contain_text('节点加速（仅 DNS）')
     assert warning.evaluate('(node) => node.scrollWidth <= node.clientWidth')
     warning.get_by_role('button', name='设置 HTTP 后端').click()
     expect(page.get_by_label('HTTP 后端', exact=True)).to_be_visible()
+    expect(page.locator('[data-name="_http_backends"]')).to_be_hidden()
     state.update(http_backend='nginx', http_backends={'uhttpd': True, 'nginx': False},
                  error='Missing HTTP backend: nginx')
     page.goto(base_url + '/service')
@@ -459,6 +460,47 @@ def check_backend_notice(browser, theme):
     page.close()
 
 
+def check_deployment(browser, theme):
+    page = browser.new_page()
+    state = initial.copy()
+    requests = []
+    serve_luci(page, theme, state, requests, [])
+    page.goto(base_url + '/settings')
+    mode = page.get_by_label('服务模式', exact=True)
+    expect(mode.locator('option')).to_have_text(['跳转加速（DNS + HTTP 302）', '节点加速（仅 DNS）'])
+    expect(mode).to_have_value('redirect')
+    deployment = page.get_by_label('部署模式', exact=True)
+    start = page.get_by_label('独立 IP 起始地址', exact=True)
+    expect(deployment.locator('option')).to_have_text(['主路由', '旁路由（精简模式）', '旁路由（完整模式）'])
+    expect(deployment).to_have_value('gateway')
+    expect(start).to_be_hidden()
+    deployment.select_option('shared')
+    expect(page.locator('[data-name="mode"] .cbi-value-description, [data-name="deployment"] .cbi-value-description')).to_have_count(0)
+    expect(start).to_be_hidden()
+    deployment.select_option('aliases')
+    start.fill('192.168.1.220')
+    apply(page)
+    expect(page.get_by_text('已保存并应用。')).to_be_visible()
+    assert state['deployment'] == 'aliases' and state['alias_start'] == '192.168.1.220'
+    page.reload()
+    expect(start).to_have_value('192.168.1.220')
+    start.fill('invalid')
+    deployment.select_option('shared')
+    expect(start).to_be_hidden()
+    expect(field(page)).to_be_visible()
+    deployment.select_option('aliases')
+    expect(start).to_have_value('invalid')
+    deployment.select_option('shared')
+    apply(page)
+    expect(page.get_by_text('已保存并应用。')).to_be_visible()
+    assert json.loads(requests[-1]['extra']) == {'deployment': 'shared'}, requests
+    assert state['alias_start'] == '192.168.1.220'
+    mode.select_option('dns')
+    expect(start).to_be_hidden()
+    expect(deployment).to_be_hidden()
+    page.close()
+
+
 def check_listener_settings(browser, theme):
     page = browser.new_page()
     state = dict(initial, running=False, error='DNS listener port 15353 is in use')
@@ -476,8 +518,11 @@ def check_listener_settings(browser, theme):
     expect(backend).to_have_value('auto')
     path = settings.get_by_label('nginx 程序路径', exact=True)
     expect(path).to_have_value('')
-    expect(settings.get_by_text('uhttpd　已安装', exact=True)).to_be_visible()
-    expect(settings.get_by_text('nginx　未找到可用程序', exact=True)).to_be_visible()
+    expect(settings.get_by_text('uhttpd　/usr/sbin/uhttpd', exact=True)).to_be_visible()
+    sources = settings.locator('[data-name="_http_backends"] .xb-overview-value')
+    expect(sources).to_have_count(1)
+    rows = settings.locator('[data-tab="ports"] [data-name]').evaluate_all('(nodes) => nodes.map(n => n.dataset.name)')
+    assert rows.index('_runtime_ports') == rows.index('http_port') + 1 and rows.index('http_backend') > rows.index('_runtime_ports'), rows
     expect(settings.get_by_text('暂无已验证的监听端口')).to_be_visible()
     dns_port.fill('25353')
     settings.get_by_role('link', name='DNS 设置', exact=True).click()
@@ -517,14 +562,16 @@ def check_listener_settings(browser, theme):
     apply(page)
     expect(page.get_by_text('已保存并应用。')).to_be_visible()
     page.reload()
-    settings.get_by_role('link', name='监听端口', exact=True).click()
+    settings.get_by_role('link', name='端口与后端', exact=True).click()
     expect(backend).to_have_value('nginx')
     expect(path).to_have_value('/opt/sbin/nginx')
-    expect(settings.get_by_text('nginx　已找到 · 插件使用中 · /opt/sbin/nginx', exact=True)).to_be_visible()
-    expect(settings.get_by_text('uhttpd　已安装', exact=True)).to_be_visible()
-    expect(settings.get_by_text('HTTP 302 · nginx　18080 TCP')).to_be_visible()
-    expect(settings.get_by_text('独立 DNS · Xbox (192.168.1.156)　25356 TCP/UDP')).to_be_visible()
-    expect(settings.get_by_text('独立 DNS · 192.168.1.157　25357 TCP/UDP')).to_be_visible()
+    expect(sources).to_have_count(2)
+    expect(settings.get_by_text('nginx　/opt/sbin/nginx', exact=True)).to_be_visible()
+    assert sources.last.evaluate('(n) => n.offsetHeight === n.previousElementSibling.offsetHeight')
+    expect(settings.get_by_text('uhttpd　/usr/sbin/uhttpd', exact=True)).to_be_visible()
+    expect(settings.get_by_text('HTTP 302（nginx）　18080 TCP')).to_be_visible()
+    expect(settings.get_by_text('独立 DNS　Xbox (192.168.1.156)　25356 TCP/UDP')).to_be_visible()
+    expect(settings.get_by_text('独立 DNS　192.168.1.157　25357 TCP/UDP')).to_be_visible()
     dns_port.fill('25400')
     expect(settings.get_by_text('默认 DNS　25354 TCP/UDP')).to_be_visible()
     assert all(set(req) == {'extra'} for req in requests), requests
@@ -778,11 +825,14 @@ def check_config_backup(browser, theme):
     settings.pop('paused_devices')
     settings.pop('dns_port')
     settings.pop('http_port')
+    assert settings.pop('deployment') == 'gateway'
+    assert settings.pop('alias_start') == ''
     assert settings.pop('http_backend') == 'auto'
     assert settings.pop('nginx_path') == ''
     select_file(dict(backup, settings=settings))
     expect(dialog.get_by_text('校验通过。')).to_be_visible()
     expect(dialog.get_by_text('设备 IPv4：192.168.1.155')).to_be_visible()
+    expect(dialog.get_by_text('服务模式：跳转加速（DNS + HTTP 302）')).to_be_visible()
     dialog.get_by_role('button', name='载入草稿').click()
     page.get_by_role('link', name='默认线路', exact=True).click()
     expect(field(page)).to_have_value('93.184.216.31')
@@ -970,6 +1020,8 @@ def check_diagnostic_exports(browser, theme):
 
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(channel=os.environ.get('PLAYWRIGHT_CHANNEL'), headless=True)
+    check_deployment(browser, bootstrap)
+    print('PASS: gateway and both side router modes, address selection and DNS-only settings')
     check_rpc_recovery(browser, bootstrap)
     print('PASS: LuCI retries a missing RPC object and presents a retry action after persistent failure')
     check_log_reset_replies(browser, bootstrap)

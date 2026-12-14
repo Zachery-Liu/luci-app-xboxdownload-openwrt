@@ -21,7 +21,7 @@ function readBackup(text, keys, defaults) {
 		throw new Error('配置备份的格式或版本不受支持。');
 	const settings = data.settings;
 	const legacyDefaults = { paused_devices: '', dns_port: defaults.dns_port, http_port: defaults.http_port,
-		http_backend: defaults.http_backend, nginx_path: '',
+		deployment: defaults.deployment, alias_start: '', http_backend: defaults.http_backend, nginx_path: '',
 		main2_ip: settings?.main_ip, legacy2_ip: settings?.legacy_ip };
 	if (!settings || Object.keys(settings).some(key => !keys.includes(key)) ||
 	    !keys.every(key => typeof settings[key] === 'string' || Object.hasOwn(legacyDefaults, key) && !Object.hasOwn(settings, key)))
@@ -41,7 +41,7 @@ function download(settings) {
 }
 
 return baseclass.extend({
-	render: function({ keys, defaults, read, validate, remap, restore, isUpdating, writable }) {
+	render: function({ keys, defaults, modeLabels, read, validate, remap, restore, isUpdating, writable }) {
 		const save = button('导出配置', 'action');
 		const load = button('导入配置', 'action');
 		load.hidden = !writable;
@@ -94,8 +94,12 @@ return baseclass.extend({
 				const addresses = settings.client.split(/[\s,]+/).filter(Boolean);
 				preview.replaceChildren(
 					E('p', {}, ['设备 IPv4：', addresses.length ? addresses.join('、') : '暂无设备']),
-					E('p', {}, ['服务模式：', settings.mode === 'redirect' ? 'DNS + HTTP 302' : '仅 DNS 选点'])
+					E('p', {}, ['服务模式：', modeLabels[settings.mode]])
 				);
+				if (settings.mode === 'redirect' && settings.deployment !== 'gateway')
+					preview.append(E('p', {}, settings.deployment === 'aliases' ?
+						`旁路由（完整模式）使用 17 个独立 IP，起始地址为 ${settings.alias_start}。请确认这些地址已在当前网络预留。` :
+						'旁路由（精简模式）共用本机 IP，已应用加速的设备无法通过默认端口管理旁路由。'));
 				if (changes.length) preview.append(E('ul', {}, changes.map(({ name, ip, target }) =>
 					E('li', {}, [name, ' · ', ip, ' → ', E('strong', {}, [target])])
 				)));

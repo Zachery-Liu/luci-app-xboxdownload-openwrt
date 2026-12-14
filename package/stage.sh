@@ -27,6 +27,8 @@ sed -i "s/\"path\": \"$assets\"/\"path\": \"$asset_path\"/" \
 	"$stage/usr/share/luci/menu.d/luci-app-$assets.json"
 
 data="$stage/usr/share/$assets"
+# The notice runs on the private HTTP listener and cannot fetch LuCI resources.
+sed "/<!-- project-logo -->/r $project/docs/assets/logo.svg" "$project/package/root/usr/share/$assets/notice.html" > "$data/notice.html"
 mkdir -p "$data/release-keys"
 cp "$project/package/xboxdownload-openwrt-release.pem" "$data/release-keys/"
 if [ "$format" = ipk ]; then

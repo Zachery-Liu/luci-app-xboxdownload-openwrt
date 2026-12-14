@@ -8,6 +8,13 @@ USE_PROCD=1
 . /usr/share/xboxdownload_openwrt/http-backend.sh
 
 prepare_https_origins() {
+	case "${deployment:-gateway}" in
+		shared)
+			# HTTP uses Host; a shared address has no per-domain 443 destination.
+			awk -v lan="$lan_ip" '{print $1, lan}' "$DATA/domains" > "$HTTPS_ORIGINS"
+			return ;;
+		aliases) alias_pool > "$RUNDIR/lan-pool" || return 1 ;;
+	esac
 	resolve_https_origins /dev/null "$lan_ip" "$upstream" > "$HTTPS_ORIGINS"
 }
 
@@ -148,7 +155,7 @@ prepare_dns_profiles() {
 }
 
 prepare_listener_configs() (
-	local occupied_ports attempt detail
+	local occupied_ports attempt detail notice_root=''
 	# Wait for the previous supervisor to close its listeners before checking for conflicts.
 	for attempt in 1 2 3 4 5; do
 		flock -xn 7 && break
@@ -164,8 +171,15 @@ prepare_listener_configs() (
 		report_error "HTTP listener port $HTTP_PORT is in use"
 		exit 1
 	fi
+	if [ "$mode:${deployment:-gateway}" = redirect:shared ]; then
+		notice_root=$RUNDIR
+		sed "s/@LAN_IP@/$lan_ip/g" "$DATA/notice.html" > "$RUNDIR/notice.html" &&
+			chmod 0644 "$RUNDIR/notice.html" || return 1
+	else
+		rm -f "$RUNDIR/notice.html" || return 1
+	fi
 	if [ "$backend" = nginx ]; then
-		if ! detail=$(prepare_nginx "$RUNDIR/nginx" "$nginx_binary" "$lan_ip" "$HTTP_PORT" "$DATA/domains" "$log_mode" "$log_path" 2>&1); then
+		if ! detail=$(prepare_nginx "$RUNDIR/nginx" "$nginx_binary" "$lan_ip" "$HTTP_PORT" "$DATA/domains" "$log_mode" "$log_path" "$notice_root" 2>&1); then
 			case "$detail" in
 				'nginx HTTP rewrite module unavailable'|'nginx version not recognized'|'nginx could not start') report_error "$detail" ;;
 				*) diagnostic_log "$token" event "$detail"; report_error 'nginx configuration test failed' ;;
@@ -240,6 +254,7 @@ write_ipv6_block_firewall() {
 
 write_firewall() {
 	local policy=${1:-active} http_rule='' tcp_ports dns_ports=$DNS_PORT dns_macs blocked_macs='' row address mac guard='' accept_dns='' accept_tcp=''
+	local destination=@https_aliases input_guard='' side_chain='' pool
 	local http_request_zone='' http_reply_zone='' https_rule='' https_map=''
 	if [ -s "$DNS_PROFILES" ]; then
 		dns_ports="$dns_ports$(awk '{ printf ", %s", $1 }' "$DNS_PROFILES")"
@@ -254,12 +269,32 @@ write_firewall() {
 }iifname \"$lan_dev\" ip saddr $address ether saddr != $mac return"
 	done
 	if [ "${mode:-redirect}" = redirect ]; then
+		if [ "${deployment:-gateway}" = aliases ]; then
+			pool=$(awk '{printf "%s%s", sep, $1; sep=", "}' "$RUNDIR/lan-pool") || return 1
+			# Block other services on every reserved address, including unresolved slots.
+			input_guard="ip daddr { $pool } drop"
+		fi
 		if [ "$policy" != bypass ]; then
-			http_rule="iifname \"$lan_dev\" ip saddr { $client } ip daddr @https_aliases tcp dport 80 dnat to $lan_ip:$HTTP_PORT"
-			http_request_zone="iifname \"$lan_dev\" ip saddr { $client } ip daddr @https_aliases tcp dport 80 ct zone set $HTTP_ZONE"
-			https_rule="iifname \"$lan_dev\" ip saddr { $client } meta l4proto { tcp, udp } th dport 443 dnat to ip daddr map @https_origins"
-			https_map='set https_aliases { type ipv4_addr; }
-			map https_origins { type ipv4_addr : ipv4_addr; }'
+			if [ "${deployment:-gateway}" = shared ]; then
+				destination=$lan_ip
+				side_chain="chain shared_input {
+					type filter hook input priority -2; policy accept;
+					$guard
+					iifname \"$lan_dev\" ip saddr { $client } ip daddr $lan_ip meta l4proto { tcp, udp } th dport 443 reject
+				}"
+			else
+				https_rule="iifname \"$lan_dev\" ip saddr { $client } meta l4proto { tcp, udp } th dport 443 dnat to ip daddr map @https_origins"
+				https_map='set https_aliases { type ipv4_addr; }
+				map https_origins { type ipv4_addr : ipv4_addr; }'
+				if [ "${deployment:-gateway}" = aliases ]; then
+					side_chain="chain side_return {
+						type nat hook postrouting priority 99; policy accept;
+						iifname \"$lan_dev\" oifname \"$lan_dev\" ip saddr { $client } ct status dnat ct original ip daddr @https_aliases meta l4proto { tcp, udp } th dport 443 snat to $lan_ip
+					}"
+				fi
+			fi
+			http_rule="iifname \"$lan_dev\" ip saddr { $client } ip daddr $destination tcp dport 80 dnat to $lan_ip:$HTTP_PORT"
+			http_request_zone="iifname \"$lan_dev\" ip saddr { $client } ip daddr $destination tcp dport 80 ct zone set $HTTP_ZONE"
 		fi
 		http_reply_zone="oifname \"$lan_dev\" ip saddr $lan_ip ip daddr { $client } tcp sport $HTTP_PORT ct zone set $HTTP_ZONE"
 		tcp_ports="$dns_ports, $HTTP_PORT"
@@ -269,6 +304,7 @@ write_firewall() {
 		destroy table inet xboxdownload_openwrt_ipv6
 		table ip xboxdownload_openwrt {
 		$https_map
+		$side_chain
 	EOF
 	if [ "$policy" != bypass ]; then
 		accept_dns="ip daddr $lan_ip udp dport { $dns_ports } ct status dnat iifname \"$lan_dev\" ip saddr { $client } accept"
@@ -308,6 +344,7 @@ write_firewall() {
 	cat <<-EOF
 			chain restrict_ports {
 				type filter hook input priority -1; policy accept;
+				$input_guard
 				$accept_dns
 				$accept_tcp
 				# Router-originated health probes arrive over loopback.
@@ -436,7 +473,7 @@ start_service() {
 	with_service_lock prepare_instance "$token" || { report_error 'Could not prepare the service instance'; return 1; }
 	procd_open_instance service
 	procd_set_param command "$DATA/supervise" "$token" "$lan_ip" "$mode" "$upstream" "$dns_ipv6" \
-		"$probe_domain" "$use_default_upstream" "$log_mode" "$DNS_PORT" "$HTTP_PORT" "$backend" "$nginx_binary"
+		"$probe_domain" "$use_default_upstream" "$log_mode" "$DNS_PORT" "$HTTP_PORT" "$backend" "$nginx_binary" "$deployment" "$lan_dev"
 	procd_set_param respawn 3600 1 5
 	procd_set_param term_timeout 3
 	procd_set_param stderr 1

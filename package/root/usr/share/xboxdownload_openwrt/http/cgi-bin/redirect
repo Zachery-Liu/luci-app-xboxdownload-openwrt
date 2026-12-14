@@ -17,6 +17,12 @@ if printf '%s' "$REQUEST_URI" | LC_ALL=C grep -q '[[:cntrl:]]'; then
 	printf 'Status: 400 Bad Request\r\n\r\n'
 	exit
 fi
+notice=/var/run/xboxdownload_openwrt/notice.html
+if [ "$host" = "$SERVER_ADDR" ] && [ -r "$notice" ]; then
+	printf 'Status: 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\r\n'
+	[ "$REQUEST_METHOD" = HEAD ] || cat "$notice"
+	exit
+fi
 target=$(awk -v host="$host" '$1 == host { print $2; exit }' /usr/share/xboxdownload_openwrt/domains)
 if [ -z "$target" ]; then
 	printf 'Status: 404 Not Found\r\n\r\n'

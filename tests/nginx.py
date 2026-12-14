@@ -29,7 +29,14 @@ def request(port, domain, uri, method='GET', status=302):
     try:
         connection.request(method, uri, headers={'Host': domain})
         response = connection.getresponse()
-        response.read()
+        body = response.read()
+        if status == 200:
+            assert response.getheader('Cache-Control') == 'no-store'
+            assert 'text/html' in response.getheader('Content-Type')
+            if method == 'GET':
+                assert '已应用加速的设备'.encode() in body and host.encode() in body
+            else:
+                assert not body
         assert response.status == status, (domain, uri, response.status)
         if status == 302:
             assert response.getheader('Cache-Control') == 'no-store'
@@ -42,11 +49,14 @@ def request(port, domain, uri, method='GET', status=302):
         connection.close()
 
 
-def check_redirects(mode, paths, binary):
+def check_redirects(mode, paths, binary, shared=False):
     with socket.socket() as sock:
         sock.bind((host, 0))
         port = sock.getsockname()[1]
-    helper('prepare_nginx', prefix, binary, host, str(port), data / 'domains', mode, paths)
+    if shared:
+        (lab / 'notice.html').write_text((data / 'notice.html').read_text().replace('@LAN_IP@', host))
+        lab.chmod(0o711)
+    helper('prepare_nginx', prefix, binary, host, str(port), data / 'domains', mode, paths, lab if shared else '')
     config = (prefix / 'nginx.conf').read_text()
     assert 'map_hash_' not in config and 'map $' not in config
     assert 'include redirect.conf;' in config and '/etc/nginx' not in config
@@ -77,6 +87,10 @@ def check_redirects(mode, paths, binary):
                 if mode != 'off':
                     suffix = path[:160] if paths == '1' else ''
                     expected.append(f'HTTP 302 {host} {source} -> {target}{suffix}')
+        request(port, host, '/', status=200 if shared else 404)
+        if shared:
+            request(port, host + ':80', '/cgi-bin/luci/', 'HEAD', 200)
+            request(port, host, '/', 'POST', 405)
         request(port, 'unknown.invalid', '/', status=404)
         request(port, 'assets1.xboxlive.com', '/', 'POST', 405)
     finally:
@@ -151,6 +165,8 @@ with tempfile.TemporaryDirectory() as tmp:
     for log_mode, log_path in [('http', '1'), ('all', '0'), ('off', '1')]:
         capture.write_text('')
         check_redirects(log_mode, log_path, nginx)
+    capture.write_text('')
+    check_redirects('http', '0', nginx, shared=True)
     # A pre-1.19.5 binary must receive neither -e during validation nor -e on startup.
     legacy = lab / 'legacy'
     legacy.write_text('#!/bin/sh\nfor arg do [ "$arg" != -e ] || exit 1; done\nexec "$(dirname "$0")/nginx" "$@"\n')

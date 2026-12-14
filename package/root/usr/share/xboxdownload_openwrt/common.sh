@@ -32,7 +32,7 @@ HTTPS_ORIGINS="$RUNDIR/https-origins"
 DNS_PROFILES="$RUNDIR/dns-profiles"
 NODE_KEYS="main_ip legacy_ip global_ip app_ip ps_ip ns_ip ea_ip battle_ip main2_ip legacy2_ip"
 LEGACY_IPV6_KEYS="ipv6_dns ipv6_block ipv6_block_ip ipv6_block_mac"
-EXTRA_KEYS="upstream probe_domain global_ip app_ip ps_ip ns_ip ea_ip battle_ip mode filter_aaaa dns_port http_port http_backend nginx_path log_mode log_path ipv6_devices device_routes paused_devices main2_ip legacy2_ip"
+EXTRA_KEYS="upstream probe_domain global_ip app_ip ps_ip ns_ip ea_ip battle_ip mode deployment alias_start filter_aaaa dns_port http_port http_backend nginx_path log_mode log_path ipv6_devices device_routes paused_devices main2_ip legacy2_ip"
 SETTINGS_KEYS="enabled client main_ip legacy_ip $EXTRA_KEYS"
 
 diagnostic_log() {
@@ -109,13 +109,24 @@ ipv4() { address_check ipv4 "$1"; }
 client_ipv4() { address_check unicast4 "$1"; }
 public_ipv4() { address_check public4 "$1"; }
 
+alias_pool() {
+	LC_ALL=C awk -v check=pool -v first="${alias_start:-}" -v subnets="$lan_subnets" -v lan="$lan_ip" \
+		-v clients="$client" -f "$DATA/addresses.awk" "$DATA/domains"
+}
+
 resolve_https_origins() (
 	local previous=$1 resolver=$2 fallback=${3:-} work host alias old file
 	work=$(mktemp -d "$RUNDIR/origins.XXXXXX") || exit 1
 	trap 'rm -rf "$work"' EXIT
-	awk -v first="$HTTP_ADDRESS" '
+	local pool=/dev/null
+	[ "${deployment:-gateway}" != aliases ] || pool="$RUNDIR/lan-pool"
+	awk -v first="$HTTP_ADDRESS" -v pool="$pool" '
 		FILENAME == ARGV[1] { old[$1] = $3; next }
-		{ print $1, (FNR == 1 ? first : "198.19.83." FNR), old[$1] }
+		{
+			ip = (FNR == 1 ? first : "198.19.83." FNR)
+			if (pool != "/dev/null" && (getline ip < pool) != 1) exit 1
+			print $1, ip, old[$1]
+		}
 	' "$previous" "$DATA/domains" > "$work/candidates" || exit 1
 	while read -r host alias old; do
 		(
@@ -352,6 +363,7 @@ load_settings() {
 		case "$key" in
 			enabled|filter_aaaa|log_path|ipv6_dns|ipv6_block) default=0 ;;
 			mode) default=redirect ;;
+			deployment) default=gateway ;;
 			dns_port) default=$DNS_PORT ;;
 			http_port) default=$HTTP_PORT ;;
 			http_backend) default=auto ;;
@@ -391,6 +403,8 @@ valid_dns_nat_priority() {
 validate_settings() {
 	local key value normalized saved
 	case "$mode" in redirect|dns) ;; *) printf invalid; return 1 ;; esac
+	case "${deployment:-gateway}" in gateway|shared|aliases) ;; *) printf deployment; return 1 ;; esac
+	[ -z "${alias_start:-}" ] || client_ipv4 "$alias_start" || { printf alias_start; return 1; }
 	case "${http_backend-auto}" in auto|uhttpd|nginx) ;; *) printf http_backend; return 1 ;; esac
 	[ -z "${nginx_path:-}" ] || valid_nginx_path "$nginx_path" || { printf nginx_path; return 1; }
 	case "$log_mode" in off|http|all) ;; *) printf invalid; return 1 ;; esac
@@ -405,6 +419,16 @@ validate_settings() {
 	esac
 	client=$(normalize_clients "$client") || { printf client; return 1; }
 	[ "$enabled" = 0 ] || [ -n "$client" ] || { printf client; return 1; }
+	if [ "$mode:${deployment:-gateway}" = redirect:aliases ] &&
+		! alias_pool >/dev/null; then
+		# A LAN renumbering must not prevent stopping the existing service.
+		if [ "$enabled" = 1 ] || [ "${1:-}" = all ] ||
+			[ "$(uci -q get xboxdownload_openwrt.main.alias_start)" != "$alias_start" ] ||
+			[ "$(uci -q get xboxdownload_openwrt.main.deployment)" != aliases ]; then
+			printf alias_start
+			return 1
+		fi
+	fi
 	normalize_paused_devices "$paused_devices" >/dev/null || { printf paused_devices; return 1; }
 	validate_client_subnets "${1:-}" || return 1
 	normalized=$(normalize_ipv6_devices "$ipv6_devices") || { printf '%s' "$normalized"; return 1; }
@@ -479,7 +503,7 @@ service_ready() {
 
 service_stopped() {
 	local rules
-	[ ! -e "$RUNDIR/instance" ] && [ ! -e "$RUNDIR/ready" ] || return 1
+	[ ! -e "$RUNDIR/instance" ] && [ ! -e "$RUNDIR/ready" ] && [ ! -s "$RUNDIR/owned-aliases" ] || return 1
 	rules=$(nft list tables 2>/dev/null) || return 1
 	! printf '%s\n' "$rules" | grep -Eq '^table (ip xboxdownload_openwrt|inet xboxdownload_openwrt_ipv6)$'
 }
@@ -507,7 +531,25 @@ restart_and_wait() {
 	done
 }
 
+# Never delete an address solely because its IP falls in the configured range.
+release_aliases() {
+	local file="$RUNDIR/owned-aliases" dev label ip addresses
+	[ -s "$file" ] || return 0
+	read -r dev label < "$file" || return 1
+	addresses=$(ip -4 addr show) || return 1
+	if [ -n "$addresses" ]; then
+		while read -r ip; do
+			if printf '%s\n' "$addresses" | awk -v ip="$ip/32" -v label="$label" \
+				'$1 == "inet" && $2 == ip && $NF == label { ok=1 } END { exit !ok }'; then
+				ip -4 addr del "$ip/32" dev "$dev" label "$label" || return 1
+			fi
+		done < "$RUNDIR/owned-ips"
+	fi
+	rm -f "$file" "$RUNDIR/owned-ips"
+}
+
 clear_rules() {
+	release_aliases || return 1
 	nft -f - <<-'EOF'
 		destroy table ip xboxdownload_openwrt
 		destroy table inet xboxdownload_openwrt_ipv6

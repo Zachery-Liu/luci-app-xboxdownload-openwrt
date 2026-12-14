@@ -137,6 +137,7 @@ jobs:
           sudo env OPENWRT_ROOTFS="$rootfs" APK_TOOL="$apk_tool" LEGACY_APK="$legacy_apk" sh tests/update-package.sh
           sudo env OPENWRT_ROOTFS="$rootfs" NGINX_TEST_BINARY=/usr/sbin/nginx sh tests/reliability.sh
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/ipv6-devices.sh
+          sudo env OPENWRT_ROOTFS="$rootfs" sh tests/side-router.sh
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/dns-trace.sh
 
       - name: Test LuCI in Chrome
@@ -178,6 +179,7 @@ jobs:
           fi
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/reliability.sh
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/ipv6-devices.sh
+          sudo env OPENWRT_ROOTFS="$rootfs" sh tests/side-router.sh
 
   ipk:
     runs-on: ubuntu-24.04
@@ -225,6 +227,7 @@ jobs:
           sudo env OPENWRT_ROOTFS="$rootfs" IPK_TOOL="$tool" sh tests/install-ipk.sh "$previous" dist/*.ipk
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/reliability.sh
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/ipv6-devices.sh
+          sudo env OPENWRT_ROOTFS="$rootfs" sh tests/side-router.sh
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/dns-trace.sh
           cd dist
           sha256sum *.ipk > SHA256SUMS.ipk

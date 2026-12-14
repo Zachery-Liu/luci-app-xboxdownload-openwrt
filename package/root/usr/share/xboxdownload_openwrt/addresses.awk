@@ -109,7 +109,7 @@ function subnet_host(number,    i, base, size) {
 }
 
 BEGIN {
-	if (check == "lan") {
+	if (check == "lan" || check == "pool") {
 		count = split(subnets, cidrs, /[[:space:]]+/)
 		for (i = 1; i <= count; i++) {
 			if (split(cidrs[i], cidr, "/") != 2)
@@ -156,6 +156,25 @@ check == "cache" {
 check == "nodes" {
 	if (NR > 24 || !node_ip($0, 0))
 		exit 1
+	next
+}
+
+# One stable slot per domain, even if a particular upstream lookup fails.
+check == "pool" {
+	if (NR == 1) {
+		start = ipv4_number(first)
+		n = split(clients, addresses, ",")
+		for (j = 1; j <= n; j++)
+			router[ipv4_number(addresses[j])] = 1
+		for (j = 1; j <= subnet_count; j++)
+			if (start >= subnet_base[j] && start < subnet_base[j] + subnet_size[j] &&
+			    ipv4_number(lan) >= subnet_base[j] && ipv4_number(lan) < subnet_base[j] + subnet_size[j])
+				limit = subnet_base[j] + subnet_size[j] - 1
+	}
+	number = start + NR - 1
+	if (!subnet_host(number) || number >= limit)
+		exit 1
+	printf "%d.%d.%d.%d\n", int(number / 16777216), int(number / 65536) % 256, int(number / 256) % 256, number % 256
 	next
 }
 

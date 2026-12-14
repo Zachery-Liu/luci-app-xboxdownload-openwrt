@@ -107,6 +107,24 @@ NGINX
         return 404;
     }
 NGINX
+	if [ -n "${7:-}" ]; then
+		cat <<NGINX
+    server {
+        listen $ip:$port;
+        server_name $ip;
+        location / {
+            root "$7";
+            default_type text/html;
+            add_header Cache-Control no-store;
+            if (\$request_method !~ ^(GET|HEAD)$) {
+                add_header Allow "GET, HEAD" always;
+                return 405;
+            }
+            rewrite ^ /notice.html break;
+        }
+    }
+NGINX
+	fi
 	awk -v listen="$ip:$port" '
 		NF != 2 || $1 !~ /^[a-z0-9.-]+$/ || $2 !~ /^[a-z0-9.-]+$/ || seen[$1]++ { bad = 1; exit }
 		{ names[$2] = names[$2] " " $1 }
@@ -166,7 +184,7 @@ prepare_nginx() (
 	shift 2
 	mkdir -p "$dir/logs" && chmod 0700 "$dir" || exit 1
 	flags=$(nginx_build_flags "$binary") || { printf '%s\n' "$flags" >&2; exit 1; }
-	write_nginx_config "$1" "$2" "$3" "$flags" "$4" "$5" > "$dir/nginx.conf" &&
+	write_nginx_config "$1" "$2" "$3" "$flags" "$4" "$5" "${6:-}" > "$dir/nginx.conf" &&
 		write_nginx_redirect "$1" "$4" "$5" > "$dir/redirect.conf" &&
 		exec_nginx "$dir" "$binary" -t -q >/dev/null
 )

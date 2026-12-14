@@ -365,6 +365,7 @@ configure_settings() {
 		case "$detail" in
 			'Could not forward ordinary DNS queries') apply_error=dns_upstream ;;
 			'Could not verify device DNS profiles') apply_error=dns_profile ;;
+			'Could not reserve LAN addresses') apply_error=alias_busy ;;
 			'LAN IPv6 unavailable') apply_error=lan_ipv6 ;;
 			"$HTTP_HEALTH_ERROR") apply_error=http_redirect ;;
 			'Invalid settings: nginx_path') apply_error=nginx_path ;;
@@ -465,10 +466,10 @@ validate_backup() (
 	paused_devices=
 	# Older backups predate configurable ports and HTTP backends.
 	# shellcheck disable=SC2034
-	local dns_port=$DNS_PORT http_port=$HTTP_PORT http_backend=auto nginx_path=
+	local dns_port=$DNS_PORT http_port=$HTTP_PORT http_backend=auto nginx_path='' deployment=gateway alias_start=
 	for key in client main_ip legacy_ip $EXTRA_KEYS; do
 		case "$key" in
-			paused_devices|dns_port|http_port|http_backend|nginx_path) json_get_type type "$key" || continue ;;
+			paused_devices|dns_port|http_port|http_backend|nginx_path|deployment|alias_start) json_get_type type "$key" || continue ;;
 			main2_ip|legacy2_ip)
 				if ! json_get_type type "$key"; then
 					# validate_settings reads the backup's node settings by key.

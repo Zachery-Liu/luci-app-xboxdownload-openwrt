@@ -309,15 +309,15 @@ report_http_backends() (
 	fi
 
 	if [ "$mode" = dns ]; then
-		printf '%s\n' '  当前为「仅 DNS 选点」，无需 HTTP 后端。'
+		printf '%s\n' '  当前为「节点加速（仅 DNS）」，无需 HTTP 后端。'
 	elif backend=$(select_http_backend "$mode" "$preference" "$binary"); then
 		if [ "$preference" = auto ]; then
-			printf '  自动模式将使用 %s。可在「设置 → 监听端口」切换。\n' "$backend"
+			printf '  自动模式将使用 %s。可在「设置 → 端口与后端」切换。\n' "$backend"
 		else
 			printf '  当前已指定 %s，保留原设置。\n' "$backend"
 		fi
 	elif backend=$(select_http_backend redirect auto "$binary"); then
-		printf '  [提示] 指定的后端不可用。可在「设置 → 监听端口」改用 %s。\n' "$backend"
+		printf '  [提示] 指定的后端不可用。可在「设置 → 端口与后端」改用 %s。\n' "$backend"
 	else
 		if existing_uhttpd; then service_state=existing; else service_state=new; fi
 		if confirm_uhttpd "$service_state"; then
@@ -326,14 +326,14 @@ report_http_backends() (
 			if install_uhttpd "$service_state"; then
 				passed '已安装 uhttpd'
 				if [ "$preference" = nginx ]; then
-					printf '%s\n' '  当前仍指定 nginx。请在「设置 → 监听端口」改用 uhttpd 或「自动」。'
+					printf '%s\n' '  当前仍指定 nginx。请在「设置 → 端口与后端」改用 uhttpd 或「自动」。'
 				fi
 				return 0
 			fi
 			printf '%s\n' '  [提示] 未能安装或验证 uhttpd，请检查上方输出。插件已安装。'
 		fi
-		printf '%s\n' '  [提示] 暂时无法使用 HTTP 302。可在「设置 → 默认线路」选择「仅 DNS 选点」。' \
-			'  如需跳转，请安装 uhttpd 或带 HTTP rewrite 模块的 nginx，也可在「设置 → 监听端口」指定 nginx 程序路径。'
+		printf '%s\n' '  [提示] 暂时无法使用 HTTP 302。可在「设置 → 默认线路」选择「节点加速（仅 DNS）」。' \
+			'  如需跳转，请安装 uhttpd 或带 HTTP rewrite 模块的 nginx，也可在「设置 → 端口与后端」指定 nginx 程序路径。'
 	fi
 )
 

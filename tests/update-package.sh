@@ -276,7 +276,7 @@ mv "$root/usr/sbin/uhttpd" "$lab/uhttpd"
 printf 'n\n' | chroot "$root" sh /tmp/install.sh > "$lab/install.log"
 grep -Fq '已跳过安装 uhttpd' "$lab/install.log"
 grep -Fq '暂时无法使用 HTTP 302' "$lab/install.log"
-grep -Fq '仅 DNS 选点' "$lab/install.log"
+grep -Fq '节点加速（仅 DNS）' "$lab/install.log"
 [ ! -e "$root/usr/sbin/uhttpd" ]
 [ ! -e "$root/usr/sbin/nginx" ]
 [ "$(chroot "$root" uci get xboxdownload_openwrt.main.mode)" = redirect ]

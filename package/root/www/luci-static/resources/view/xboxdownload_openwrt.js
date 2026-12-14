@@ -29,12 +29,13 @@ const exportDiagnosticLog = rpc.declare({
 	object: 'xboxdownload_openwrt', method: 'export_diagnostic_log', params: ['scope'], reject: true
 });
 const extraKeys = ['upstream', 'probe_domain', 'main2_ip', 'legacy2_ip', 'global_ip', 'app_ip', 'ps_ip', 'ns_ip', 'ea_ip', 'battle_ip',
-	'mode', 'filter_aaaa', 'dns_port', 'http_port', 'http_backend', 'nginx_path', 'log_mode', 'log_path', 'ipv6_devices', 'device_routes', 'paused_devices'];
+	'mode', 'deployment', 'alias_start', 'filter_aaaa', 'dns_port', 'http_port', 'http_backend', 'nginx_path', 'log_mode', 'log_path', 'ipv6_devices', 'device_routes', 'paused_devices'];
 const pendingKey = 'xboxdownload-openwrt.pending-settings';
 const serviceLogLimitKey = 'xboxdownload-openwrt.service-log-limit';
 const viewPath = 'admin/services/xboxdownload_openwrt';
-const settingDefaults = { mode: 'redirect', filter_aaaa: '0', dns_port: '15353', http_port: '18080', http_backend: 'auto', log_mode: 'http', log_path: '0' };
-const modeLabels = { redirect: 'DNS + HTTP 302', dns: '仅 DNS 选点' };
+const deploymentLabels = { gateway: '主路由', shared: '旁路由（精简模式）', aliases: '旁路由（完整模式）' };
+const settingDefaults = { deployment: 'gateway', mode: 'redirect', filter_aaaa: '0', dns_port: '15353', http_port: '18080', http_backend: 'auto', log_mode: 'http', log_path: '0' };
+const modeLabels = { redirect: '跳转加速（DNS + HTTP 302）', dns: '节点加速（仅 DNS）' };
 const dnsPauseNotices = {
 	unavailable: '上游 DNS 探测失败，已撤下加速接管。设备使用系统 DNS，探测恢复后自动继续。',
 	dns_unavailable: '本地 DNS 服务探测失败，已撤下加速接管。设备使用系统 DNS，探测恢复后自动继续。'
@@ -66,12 +67,15 @@ const errors = {
 	lan_ipv6: 'LAN 暂无可用的 IPv6 链路本地地址，已恢复原设置。',
 	dns_upstream: '无法验证普通域名的 DNS 转发，已恢复原设置。',
 	dns_profile: '独立 DNS 探测失败，已恢复原设置。请查看「插件日志」。',
+	deployment: '请选择有效的部署模式。',
+	alias_start: '请预留同一 LAN 网段内的 17 个连续地址，避开路由器和加速设备的地址。',
+	alias_busy: '无法绑定 17 个独立 IP。请检查地址占用、LAN 接口和 IPv4 转发设置。',
 	http_backend: '请选择自动、uhttpd 或 nginx。',
 	missing_uhttpd: '未安装 uhttpd。请先安装，或将 HTTP 后端改为「自动」。',
 	missing_nginx: '未找到 nginx。请安装带 HTTP rewrite 模块的 nginx、指定程序路径，或将 HTTP 后端改为「自动」。',
 	nginx_path: '请检查 nginx 程序路径。请选择可执行的 ELF 二进制文件，文件和上级目录须归 root 所有，且组和其他用户不能写入。',
 	'nginx version not recognized': '无法从程序的 -V 输出识别 nginx 版本。请检查 nginx 程序路径。',
-	missing_auto: '请安装 uhttpd 或带 HTTP rewrite 模块的 nginx。已有 nginx 可手动指定程序路径。也可在「设置 → 默认线路」选择「仅 DNS 选点」。',
+	missing_auto: `请安装 uhttpd 或带 HTTP rewrite 模块的 nginx。已有 nginx 可手动指定程序路径。也可在「设置 → 默认线路」选择「${modeLabels.dns}」。`,
 	'nginx HTTP rewrite module unavailable': '当前 nginx 缺少 HTTP rewrite 模块，无法执行 302 跳转。请换用包含该模块的 nginx，或选择 uhttpd。',
 	'nginx could not start': '无法运行 nginx，请检查程序及其依赖库。',
 	nginx_config: 'nginx 独立配置检查失败。请查看「插件日志」中的具体原因。',
@@ -87,6 +91,9 @@ const errors = {
 const serviceErrors = {
 	'LAN IPv4 unavailable': 'LAN 暂无 IPv4 地址。',
 	'Invalid settings: lan_subnet': errors.lan_subnet,
+	'Invalid settings: deployment': errors.deployment,
+	'Invalid settings: alias_start': errors.alias_start,
+	'Could not reserve LAN addresses': errors.alias_busy,
 	'Invalid settings: client': errors.client,
 	'Invalid settings: client_subnet': errors.client_subnet,
 	'Invalid settings: cdn': errors.cdn,
@@ -199,6 +206,10 @@ function formatUptime(seconds) {
 		.filter(Boolean).join(' ');
 }
 
+function usesIndependentIPs(settings) {
+	return settings.mode === 'redirect' && settings.deployment === 'aliases';
+}
+
 function settingsPatch(settings, original) {
 	const patch = Object.fromEntries(Object.entries(settings).filter(([key, value]) =>
 		!sameSetting(key, value, original[key])));
@@ -255,7 +266,7 @@ return view.extend({
 		const settings = settingsSection('settings', null, { ...settingDefaults, ...initial });
 		settings.tab('routes', '默认线路');
 		settings.tab('dns', 'DNS 设置');
-		settings.tab('ports', '监听端口');
+		settings.tab('ports', '端口与后端');
 		settings.tab('config', '配置备份');
 		const logSettings = settingsSection('logging', null, initial);
 		const serviceLogLimits = [8, 16, 32];
@@ -274,10 +285,14 @@ return view.extend({
 			options[key] = value;
 			return value;
 		}
-		const mode = option(settings, form.ListValue, 'mode', '服务模式',
-			'DNS + HTTP 302 可将 Xbox 的 HTTP 下载切到 CN 线路。仅 DNS 选点时，cn1、cn2 只影响对应的 .cn 域名，原始 .com 域名使用 Xbox com 下载 IP 或系统 DNS。', 'routes');
+		const mode = option(settings, form.ListValue, 'mode', '服务模式', null, 'routes');
 		mode.default = 'redirect';
 		for (const [key, label] of Object.entries(modeLabels)) mode.value(key, label);
+		const deployment = option(settings, form.ListValue, 'deployment', '部署模式', null, 'routes');
+		deployment.default = 'gateway';
+		for (const [key, label] of Object.entries(deploymentLabels)) deployment.value(key, label);
+		option(settings, form.Value, 'alias_start', '独立 IP 起始地址',
+			'请在主路由 DHCP 地址池外预留连续 17 个空闲地址。插件会检查在线冲突，无法识别关机设备或未来的 DHCP 租约。', 'routes').placeholder = '例如 192.168.1.220';
 		for (const [key, label] of Object.entries(nodeLabels)) {
 			option(settings, form.Value, key, label, null, 'routes').placeholder = '自动解析';
 		}
@@ -289,21 +304,22 @@ return view.extend({
 		option(settings, form.Value, 'dns_port', 'DNS 起始端口',
 			'默认 15353。需要独立 DNS 实例的设备会从后续空闲端口分配。', 'ports').datatype = 'range(1024,65535)';
 		option(settings, form.Value, 'http_port', 'HTTP 302 监听端口',
-			'默认 18080。所有设备共用，仅在「DNS + HTTP 302」模式下监听。', 'ports').datatype = 'range(1024,65535)';
+			'默认 18080。所有设备共用，仅在启用「跳转加速」时监听。', 'ports').datatype = 'range(1024,65535)';
+		const runtimePorts = E('div', { class: 'xb-overview-values' });
+		settings.taboption('ports', form.DummyValue, '_runtime_ports', '当前监听端口').renderWidget = () => runtimePorts;
+
 		const backend = option(settings, form.ListValue, 'http_backend', 'HTTP 后端',
-			'自动模式优先使用 uhttpd，未安装时使用 nginx。仅 DNS 选点时不启动 HTTP 后端。', 'ports');
+			'自动模式优先使用 uhttpd，未安装时使用 nginx。选择「节点加速」时不启动 HTTP 后端。', 'ports');
 		backend.default = 'auto';
 		backend.value('auto', '自动');
 		backend.value('uhttpd', 'uhttpd');
 		backend.value('nginx', 'nginx');
 		option(settings, form.Value, 'nginx_path', 'nginx 程序路径',
 			'留空自动查找。手动指定时填写 /usr、/opt、/bin 或 /sbin 下名为 nginx 的可执行文件绝对路径，例如 /opt/sbin/nginx。程序需包含 HTTP rewrite 模块。', 'ports').placeholder = '自动查找，优先 /usr/sbin/nginx';
-		const backendStatus = E('div', { class: 'xb-overview-values' });
-		settings.taboption('ports', form.DummyValue, '_http_backends', 'HTTP 组件状态').renderWidget = () => backendStatus;
-		const runtimePorts = E('div', { class: 'xb-overview-values' });
-		settings.taboption('ports', form.DummyValue, '_runtime_ports', '当前监听端口').renderWidget = () => runtimePorts;
+		const backendSources = E('div', { class: 'xb-overview-values' });
+		settings.taboption('ports', form.DummyValue, '_http_backends', 'HTTP 组件来源').renderWidget = () => backendSources;
 		settings.taboption('config', form.DummyValue, '_config_backup', '配置文件').renderWidget = () => backupPanel.render({
-			keys: ['client', 'main_ip', 'legacy_ip', ...extraKeys], defaults: settingDefaults,
+			keys: ['client', 'main_ip', 'legacy_ip', ...extraKeys], defaults: settingDefaults, modeLabels,
 			read: getStatus, isUpdating: () => updating, writable: L.hasViewPermission() !== false,
 			validate: async saved => {
 				try {
@@ -391,6 +407,9 @@ return view.extend({
 		const widgets = Object.fromEntries(Object.entries(options).map(([key, value]) => [
 			key, value.getUIElement(value.section.section)
 		]));
+		const backendRow = settingsForm.querySelector('[data-name="_http_backends"]');
+		const deploymentRow = settingsForm.querySelector('[data-name="deployment"]');
+		const aliasRow = settingsForm.querySelector('[data-name="alias_start"]');
 		const goSpeed = E('button', { class: 'cbi-button cbi-button-action', type: 'button' }, ['去测速选节点']);
 		widgets.mode.node.parentElement.classList.add('xb-row');
 		widgets.mode.node.after(goSpeed);
@@ -477,6 +496,8 @@ return view.extend({
 
 		function updateControls() {
 			const settings = fields();
+			deploymentRow.hidden = settings.mode !== 'redirect';
+			aliasRow.hidden = !usesIndependentIPs(settings);
 			const selected = devices.selected();
 			const hasDevices = selected.length > 0;
 			widgets.global_ip.setPlaceholder(settings.mode === 'dns' ? '留空使用系统 DNS' : '留空默认跳转到 CN 下载');
@@ -496,20 +517,17 @@ return view.extend({
 		}
 
 		function updateRuntimePorts() {
-			const active = state.listeners?.find(item => item.kind === 'http')?.backend;
-			showReadonlyValues(backendStatus, ['uhttpd', 'nginx'].map(name => {
-				const installed = state.http_backends?.[name];
-				const status = installed == null ? '未知' : name === 'nginx'
-					? (installed ? '已找到' : '未找到可用程序') : (installed ? '已安装' : '未安装');
-				const path = name === 'nginx' && state.nginx_binary ? ' · ' + state.nginx_binary : '';
-				return name + '　' + status + (active === name ? ' · 插件使用中' : '') + path;
-			}));
+			const sources = [];
+			if (state.http_backends?.uhttpd) sources.push('uhttpd　/usr/sbin/uhttpd');
+			if (state.http_backends?.nginx && state.nginx_binary) sources.push(`nginx　${state.nginx_binary}`);
+			showReadonlyValues(backendSources, sources);
+			backendRow.hidden = !sources.length;
 			const listeners = (state.listeners || []).map(({ kind, port, address, backend }) => {
-				if (kind === 'http') return `HTTP 302${backend ? ' · ' + backend : ''}　${port} TCP`;
+				if (kind === 'http') return `HTTP 302${backend ? '（' + backend + '）' : ''}　${port} TCP`;
 				if (kind === 'dns') return `默认 DNS　${port} TCP/UDP`;
 				const name = devices.discoveredName(address);
 				const device = name ? `${name} (${address})` : address;
-				return `独立 DNS · ${device}　${port} TCP/UDP`;
+				return `独立 DNS　${device}　${port} TCP/UDP`;
 			});
 			showReadonlyValues(runtimePorts, listeners.length ? listeners : ['暂无已验证的监听端口']);
 		}
@@ -564,7 +582,8 @@ return view.extend({
 			updateRuntimeNotices(data, portNotice, httpBackendNotice(data));
 			updateRuntimePorts();
 			const routes = Object.entries(nodeLabels).filter(([key]) => data[key]).map(([key, label]) => `${label}　${data[key]}`);
-			showReadonlyValues(overviewRoutes, [modeLabels[data.mode] || modeLabels.redirect, ...(routes.length ? routes : ['下载节点自动解析'])]);
+			showReadonlyValues(overviewRoutes, [modeLabels[data.mode] || modeLabels.redirect,
+				...(data.mode !== 'dns' && data.deployment && data.deployment !== 'gateway' ? [deploymentLabels[data.deployment]] : []), ...(routes.length ? routes : ['下载节点自动解析'])]);
 			const selected = normalizeClients(data.client || '').split(',').filter(Boolean);
 			const pausedDevices = normalizeClients(data.paused_devices || '').split(',');
 			const enabledDevices = data.enabled ? selected.filter(ip => !pausedDevices.includes(ip)).length : 0;
@@ -642,6 +661,7 @@ return view.extend({
 				if (response.error !== '') {
 					const portNotice = listenerError(response.error);
 					notify(portNotice ? portNotice + '已恢复原设置。' : errors[response.error] || '参数无效或服务暂时不可用。');
+					if (['deployment', 'alias_start', 'alias_busy'].includes(response.error)) openSettings('routes');
 					if (portNotice || ['dns_port', 'http_port', 'listener_ports', 'http_backend', 'nginx_path', 'missing_auto',
 						'missing_uhttpd', 'missing_nginx', 'nginx_config', 'nginx HTTP rewrite module unavailable',
 						'nginx could not start', 'nginx version not recognized'].includes(response.error)) openSettings('ports');
@@ -669,6 +689,8 @@ return view.extend({
 			const settings = Object.fromEntries(Object.entries(widgets).map(([key, widget]) => [
 				key, (widget.getValue() || '').trim()
 			]));
+			// Keep the draft in the widget, but never submit a hidden address.
+			if (!usesIndependentIPs(settings)) delete settings.alias_start;
 			return Object.assign(settings, devices.values());
 		}
 

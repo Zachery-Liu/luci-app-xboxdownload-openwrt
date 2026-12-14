@@ -207,12 +207,6 @@
 	padding-block-end: .75rem;
 }
 
-.xb-app #cbi-xboxdownload-settings .xb-row > .cbi-value-description {
-	flex-basis: 100%;
-	min-width: 0;
-	white-space: normal;
-}
-
 .xb-app [hidden],
 .xb-app [data-tab-title]:not([data-tab-active="true"]),
 .xb-app .xb-error:empty,
@@ -331,7 +325,13 @@
 	user-select: text;
 }
 
-.xb-app #cbi-xboxdownload-settings [data-name="_runtime_ports"] .xb-overview-value {
+.xb-app #cbi-xboxdownload-settings [data-name="http_backend"] {
+	margin-block-start: 1rem;
+	padding-block-start: 1.25rem;
+	border-block-start: 1px solid var(--border-color-high, color-mix(in srgb, currentColor 18%, transparent));
+}
+
+.xb-app #cbi-xboxdownload-settings :is([data-name="_runtime_ports"], [data-name="_http_backends"]) .xb-overview-value {
 	inline-size: 56ch;
 }
 
@@ -688,6 +688,9 @@ html[data-argon-mode="dark"] #modal_overlay .xb-nat-modal {
 		display: block;
 		margin-inline: 0;
 		padding-inline: 0;
+	}
+	.xb-app #cbi-xboxdownload-settings .cbi-value > .cbi-value-field.xb-row {
+		display: flex;
 	}
 	.xb-app #cbi-xboxdownload-settings :is(input, select, .cbi-dropdown) {
 		min-inline-size: 0;

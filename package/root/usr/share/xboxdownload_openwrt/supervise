@@ -6,6 +6,8 @@ DNS_PORT=${9:-$DNS_PORT}
 HTTP_PORT=${10:-$HTTP_PORT}
 backend=${11:-uhttpd}
 nginx_binary=${12:-}
+deployment=${13:-gateway}
+lan_dev=${14:-}
 token=$1
 lan_ip=$2
 mode=$3
@@ -39,6 +41,10 @@ remove_owned_rules() {
 		rm -f "$RUNDIR/owner"
 	else
 		message=$RULE_CLEANUP_ERROR
+	fi
+	if [ "$message" = 'Could not activate nftables rules' ] &&
+		[ "$(cat "$RUNDIR/error" 2>/dev/null)" = 'Could not reserve LAN addresses' ]; then
+		message='Could not reserve LAN addresses'
 	fi
 	if [ "$event" = exit ] && [ ! -e "$lease.ready" ]; then
 		log_failed_start "$token" "$message"
@@ -386,10 +392,52 @@ publish_upstream_state() {
 	current_instance && write_upstream_state "$1"
 }
 
+# Probe in parallel on the LAN. An ICMP timeout alone does not prove that an IP
+# is free: a host may still answer ARP. The user must reserve the range in DHCP.
+check_aliases_free() (
+	trap - EXIT
+	local pool="$RUNDIR/lan-pool" ip pids='' pid conflict=0
+	[ -s "$pool" ] && [ -r /proc/net/arp ] && command -v ping >/dev/null || exit 1
+	trap 'rm -f "$lease.local" "$lease.routes"' EXIT
+	ip -4 addr show > "$lease.local" && ip -4 route show > "$lease.routes" || exit 1
+	awk 'FILENAME == ARGV[1] { used[$1]=1; next }
+		$1 == "inet" { split($2, a, "/"); if (a[1] in used) exit 1 }
+		{ for (i=1; i<NF; i++) if ($i == "via" && $(i+1) in used) exit 1 }
+	' "$pool" "$lease.local" "$lease.routes" || exit 1
+	while read -r ip; do
+		ping -4 -I "$lan_dev" -c 1 -W 1 "$ip" >/dev/null 2>&1 &
+		pids="$pids $!"
+	done < "$pool"
+	for pid in $pids; do
+		if wait "$pid"; then conflict=1; fi
+	done
+	[ "$conflict" = 0 ] || exit 1
+	awk -v dev="$lan_dev" 'FILENAME == ARGV[1] {pool[$1]=1; next}
+		$6 == dev && $1 in pool {
+			if ($4 != "00:00:00:00:00:00") exit 1
+			delete pool[$1]
+		}
+		END {for (ip in pool) exit 1}
+	' "$pool" /proc/net/arp
+)
+
+bind_aliases() {
+	local ip label="$lan_dev:xb"
+	[ "${#label}" -le 15 ] && [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ] && check_aliases_free || return 1
+	# Install the input isolation before the kernel answers ARP. Record ownership
+	# before adding any IP so the listener guard can clean up after a crash.
+	nft -f "$RUNDIR/bypass.nft" &&
+		cp "$RUNDIR/lan-pool" "$RUNDIR/owned-ips" &&
+		printf '%s %s\n' "$lan_dev" "$label" > "$RUNDIR/owned-aliases" || return 1
+	while read -r ip; do
+		ip -4 addr add "$ip/32" dev "$lan_dev" label "$label" || return 1
+	done < "$RUNDIR/owned-ips"
+}
+
 apply_active_rules() {
 	{
 		cat "$RUNDIR/rules.nft" || return 1
-		if [ "$mode" = redirect ] && [ -s "$HTTPS_ORIGINS" ]; then
+		if [ "$mode" = redirect ] && [ "$deployment" != shared ] && [ -s "$HTTPS_ORIGINS" ]; then
 			write_https_elements "$HTTPS_ORIGINS"
 		fi
 	} | nft -f -
@@ -426,7 +474,7 @@ sync_redirect_dns() {
 
 refresh_https_origins() {
 	local now fresh
-	[ "$mode" = redirect ] || return 0
+	[ "$mode" = redirect ] && [ "$deployment" != shared ] || return 0
 	now=$(date +%s)
 	[ "$now" -ge "$origin_refresh_at" ] || return 0
 	origin_refresh_at=$((now + 120))
@@ -442,8 +490,12 @@ refresh_https_origins() {
 set_interception() {
 	current_instance || return 1
 	if [ "$1" = bypass ]; then
-		nft -f "$RUNDIR/bypass.nft" && rm -f "$RUNDIR/ready" && write_upstream_state "$2"
+		release_aliases && nft -f "$RUNDIR/bypass.nft" && rm -f "$RUNDIR/ready" && write_upstream_state "$2"
 	else
+		if [ "$mode:$deployment" = redirect:aliases ] && ! bind_aliases; then
+			printf '%s\n' 'Could not reserve LAN addresses' > "$RUNDIR/error"
+			return 1
+		fi
 		apply_active_rules && write_upstream_state "$2" &&
 			rm -f "$RUNDIR/error" && printf '%s\n' "$token" > "$RUNDIR/ready" || return 1
 		: > "$lease.ready" || :
