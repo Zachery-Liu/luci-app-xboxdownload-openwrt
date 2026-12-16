@@ -66,9 +66,10 @@ start() { call dns_trace_start "{\"address\":\"$1\"}"; }
 status() { call dns_trace_status "{\"job\":\"$job\"}"; }
 wait_phase() {
 	local attempt=0
+	# Allow for the 3s capture and up to five serial 1s DNS timeouts on busy runners.
 	until report=$(status) && printf '%s\n' "$report" | grep -Eq "\"phase\"[[:space:]]*:[[:space:]]*\"($1)\""; do
 		attempt=$((attempt + 1))
-		[ "$attempt" -lt 75 ] || { printf 'Expected %s, got %s\n' "$1" "$report" >&2; return 1; }
+		[ "$attempt" -lt 150 ] || { printf 'Expected %s, got %s\n' "$1" "$report" >&2; return 1; }
 		sleep 0.1
 	done
 }
