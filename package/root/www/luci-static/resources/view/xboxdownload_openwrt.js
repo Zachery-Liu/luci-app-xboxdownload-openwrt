@@ -295,7 +295,7 @@ return view.extend({
 		option(settings, form.Value, 'alias_start', '独立 IP 起始地址',
 			'请在主路由 DHCP 地址池外预留连续 17 个空闲地址。插件会检查在线冲突，无法识别关机设备或未来的 DHCP 租约。', 'routes').placeholder = '例如 192.168.1.220';
 		for (const [key, label] of Object.entries(nodeLabels)) {
-			option(settings, form.Value, key, label, null, 'routes').placeholder = '自动解析';
+			option(settings, form.Value, key, label, null, 'routes').placeholder = devicePicker.nodePlaceholder(key);
 		}
 		option(settings, form.Value, 'upstream', '上游 DNS', null, 'dns').placeholder = '使用路由器现有 DNS';
 		option(settings, form.Value, 'probe_domain', 'DNS 探测域名',

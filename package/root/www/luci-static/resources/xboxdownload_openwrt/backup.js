@@ -22,7 +22,7 @@ function readBackup(text, keys, defaults) {
 	const settings = data.settings;
 	const legacyDefaults = { paused_devices: '', dns_port: defaults.dns_port, http_port: defaults.http_port,
 		deployment: defaults.deployment, alias_start: '', http_backend: defaults.http_backend, nginx_path: '',
-		main2_ip: settings?.main_ip, legacy2_ip: settings?.legacy_ip };
+		main2_ip: '', legacy2_ip: '' };
 	if (!settings || Object.keys(settings).some(key => !keys.includes(key)) ||
 	    !keys.every(key => typeof settings[key] === 'string' || Object.hasOwn(legacyDefaults, key) && !Object.hasOwn(settings, key)))
 		throw new Error('配置备份的字段不完整或有误。');

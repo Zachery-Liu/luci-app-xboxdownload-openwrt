@@ -301,11 +301,6 @@ read_device_route() {
 	IFS=/ read -r _route_ip filter_aaaa upstream main_ip legacy_ip global_ip app_ip ps_ip ns_ip ea_ip battle_ip main2_ip legacy2_ip <<-EOF
 	$1
 	EOF
-	# Older rows ended at battle_ip and used the same IP for both hosts in a pair.
-	case "$1" in
-		*/*/*/*/*/*/*/*/*/*/*/*/*) ;;
-		*) main2_ip=$main_ip; legacy2_ip=$legacy_ip ;;
-	esac
 }
 
 valid_upstream() {
@@ -372,11 +367,9 @@ load_settings() {
 		esac
 		config_get "$key" main "$key" "$default"
 	done
-	# An absent option predates per-host IPs. The persisted sentinel selects automatic DNS.
-	# shellcheck disable=SC2034
-	case "$main2_ip" in '') main2_ip=$main_ip ;; none) main2_ip= ;; esac
-	# shellcheck disable=SC2034
-	case "$legacy2_ip" in '') legacy2_ip=$legacy_ip ;; none) legacy2_ip= ;; esac
+	# Both missing options and the old "none" sentinel mean no secondary override.
+	[ "${main2_ip:-}" != none ] || main2_ip=
+	[ "${legacy2_ip:-}" != none ] || legacy2_ip=
 	case "$ipv6_devices" in
 		none) ipv6_devices= ;;
 		legacy)

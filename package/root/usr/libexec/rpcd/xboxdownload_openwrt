@@ -464,20 +464,13 @@ validate_backup() (
 	[ "${#settings}" -le 16384 ] && json_load "$settings" || { result invalid; return; }
 	load_settings
 	paused_devices=
-	# Older backups predate configurable ports and HTTP backends.
+	# Older backups lack secondary overrides, configurable ports and HTTP backends.
 	# shellcheck disable=SC2034
-	local dns_port=$DNS_PORT http_port=$HTTP_PORT http_backend=auto nginx_path='' deployment=gateway alias_start=
+	local dns_port=$DNS_PORT http_port=$HTTP_PORT http_backend=auto nginx_path='' deployment=gateway alias_start='' main2_ip='' legacy2_ip=''
 	for key in client main_ip legacy_ip $EXTRA_KEYS; do
 		case "$key" in
-			paused_devices|dns_port|http_port|http_backend|nginx_path|deployment|alias_start) json_get_type type "$key" || continue ;;
-			main2_ip|legacy2_ip)
-				if ! json_get_type type "$key"; then
-					# validate_settings reads the backup's node settings by key.
-					# shellcheck disable=SC2034,SC2154
-					case "$key" in main2_ip) main2_ip=$main_ip ;; legacy2_ip) legacy2_ip=$legacy_ip ;; esac
-					continue
-				fi
-				;;
+			paused_devices|dns_port|http_port|http_backend|nginx_path|deployment|alias_start|main2_ip|legacy2_ip)
+				json_get_type type "$key" || continue ;;
 		esac
 		json_get_type type "$key" && [ "$type" = string ] || { result invalid; return; }
 		json_get_var "$key" "$key"

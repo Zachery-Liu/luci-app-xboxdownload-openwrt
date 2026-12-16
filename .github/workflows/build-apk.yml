@@ -348,6 +348,10 @@ jobs:
             notes=$(printf '%s\n\n%s\n%s\n' "[首次安装指南]($install_guide)" \
               '建议优先使用新版 OpenWrt。安装脚本会识别 apk 或 opkg，验证对应安装包的签名，并安装所需依赖。' \
               '已安装此签名版插件的用户，可在 LuCI「关于」页检查并安装更新。')
+            changelog="../docs/releases/$RELEASE_TAG.md"
+            if [[ -f "$changelog" ]]; then
+              notes+=$'\n\n'"$(cat "$changelog")"
+            fi
             gh release create "$RELEASE_TAG" "${assets[@]}" \
               --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
               --notes "$notes"

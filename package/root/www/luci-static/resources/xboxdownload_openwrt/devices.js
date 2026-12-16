@@ -291,7 +291,7 @@ function selectedDevices(settings, routeKeys) {
 	for (const row of (settings.device_routes || '').split(',')) {
 		const [ip, ...values] = row.split('/');
 		if (values.length === routeKeys.length - 2)
-			values.push(values[routeKeys.indexOf('main_ip')], values[routeKeys.indexOf('legacy_ip')]);
+			values.push('', '');
 		if (entries.has(ip) && values.length === routeKeys.length)
 			entries.get(ip).route = Object.fromEntries(routeKeys.map((key, index) => [key, values[index]]));
 	}
@@ -310,8 +310,15 @@ function clientAddressError(code) {
 	return '无法校验 LAN IPv4 子网，请检查 LAN 状态后重试。';
 }
 
+function nodePlaceholder(key) {
+	if (key === 'main2_ip') return '留空沿用 assets1 的 IP';
+	if (key === 'legacy2_ip') return '留空沿用 dlassets 的 IP';
+	return '自动解析';
+}
+
 return baseclass.extend({
 	logRows,
+	nodePlaceholder,
 	render: async function(initial, validateAddresses, nodeLabels, deviceNameHelp) {
 		const secondaryKeys = ['main2_ip', 'legacy2_ip'];
 		const routeKeys = ['filter_aaaa', 'upstream', ...Object.keys(nodeLabels).filter(key => !secondaryKeys.includes(key)), ...secondaryKeys];
@@ -546,7 +553,7 @@ return baseclass.extend({
 			filterOption.depends({ routing: 'custom', mode: 'block' });
 			const routeOptions = Object.entries({ upstream: '上游 DNS', ...nodeLabels }).map(([key, label]) => {
 				const value = section.option(form.Value, key, label);
-				value.placeholder = key === 'upstream' ? '使用路由器现有 DNS' : '自动解析';
+				value.placeholder = key === 'upstream' ? '使用路由器现有 DNS' : nodePlaceholder(key);
 				value.depends('routing', 'custom');
 				return [key, value];
 			});
@@ -755,8 +762,8 @@ return baseclass.extend({
 						[ip, mac, mode].join('/')).join(','),
 					device_routes: Array.from(entries).filter(([, profile]) => profile.route)
 						.map(([ip, { route }]) => {
-							const shared = route.main_ip === route.main2_ip && route.legacy_ip === route.legacy2_ip;
-							const keys = shared ? routeKeys.slice(0, -2) : routeKeys;
+							// Preserve explicit overrides even if they match today's primary IPs.
+							const keys = route.main2_ip || route.legacy2_ip ? routeKeys : routeKeys.slice(0, -2);
 							return [ip, ...keys.map(key => route[key])].join('/');
 						}).join(',')
 				};

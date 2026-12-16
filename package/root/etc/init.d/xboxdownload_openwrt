@@ -67,7 +67,12 @@ write_dns() {
 		done
 	fi
 	while read -r key addresses; do
-		eval "value=\${$key}"
+		# Resolve within the active DNS profile. Keep empty overrides empty in UCI and LuCI.
+		case "$key" in
+			main2_ip) value=${main2_ip:-$main_ip} ;;
+			legacy2_ip) value=${legacy2_ip:-$legacy_ip} ;;
+			*) eval "value=\${$key}" ;;
+		esac
 		[ -n "$value" ] || continue
 		node_family_supported "$key" "$value" || continue
 		printf 'host-record=%s,%s\n' "$addresses" "$value"

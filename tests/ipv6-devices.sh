@@ -133,8 +133,8 @@ sed -i -e '/option main2_ip/d' -e '/option legacy2_ip/d' "$root/etc/config/xboxd
 rpc status </dev/null | python3 -c '
 import json, sys
 data = json.load(sys.stdin)
-assert data["main2_ip"] == data["main_ip"] == "93.184.216.20", data
-assert data["legacy2_ip"] == data["legacy_ip"] == "93.184.216.10", data
+assert data["main_ip"] == "93.184.216.20" and data["legacy_ip"] == "93.184.216.10", data
+assert data["main2_ip"] == data["legacy2_ip"] == "", data
 '
 assert_rpc_error cdn_family configure '{"extra":"{\"legacy2_ip\":\"2606:4700::1111\"}"}'
 assert_rpc_error '' configure '{"extra":"{\"main2_ip\":\"\",\"legacy2_ip\":\"93.184.216.11\"}"}'
@@ -144,8 +144,33 @@ data = json.load(sys.stdin)
 assert data["main_ip"] == "93.184.216.20" and data["main2_ip"] == "", data
 assert data["legacy_ip"] == "93.184.216.10" and data["legacy2_ip"] == "93.184.216.11", data
 '
-assert_rpc_error '' configure '{"main_ip":"","legacy_ip":"","extra":"{\"legacy2_ip\":\"\"}"}'
-echo 'PASS: old CN IPs populate both host settings and a saved empty secondary IP stays automatic'
+assert_rpc_error '' configure '{"main_ip":"93.184.216.22","legacy_ip":"93.184.216.12","extra":"{\"legacy2_ip\":\"\"}"}'
+chroot "$root" sh -e <<'EOF'
+. /lib/functions.sh
+. /etc/init.d/xboxdownload_openwrt
+load_settings
+mode=dns
+lan_ip=192.0.2.1
+check_pair() {
+	printf '%s\n' "$1" | grep -Fxq "host-record=assets2.xboxlive.cn,d2.xboxlive.cn,$2"
+	printf '%s\n' "$1" | grep -Fxq "host-record=dlassets2.xboxlive.cn,$3"
+}
+check_pair "$(write_dns)" 93.184.216.22 93.184.216.12
+main_ip=93.184.216.23
+legacy_ip=93.184.216.13
+check_pair "$(write_dns)" 93.184.216.23 93.184.216.13
+main2_ip=93.184.216.24
+legacy2_ip=93.184.216.14
+check_pair "$(write_dns)" 93.184.216.24 93.184.216.14
+route=192.0.2.2/0//93.184.216.33/93.184.216.43//////
+check_pair "$(write_device_dns "$route" 15354 system)" 93.184.216.33 93.184.216.43
+check_pair "$(write_device_dns "$route//93.184.216.44" 15354 system)" 93.184.216.33 93.184.216.44
+check_pair "$(write_device_dns "$route/93.184.216.34/" 15354 system)" 93.184.216.34 93.184.216.43
+records=$(write_device_dns '192.0.2.2/0///////////' 15354 system)
+case "$records" in *assets2.xboxlive.cn*) exit 1 ;; esac
+EOF
+assert_rpc_error '' configure '{"main_ip":"","legacy_ip":""}'
+echo 'PASS: secondary IPs follow their own default or device primary, preserve overrides and allow automatic DNS'
 assert_rpc_error '' configure '{"enabled":0,"client":"192.0.2.2,192.0.2.3","extra":"{\"ipv6_devices\":\"192.0.2.2/02:00:00:00:00:56/dns,192.0.2.3/02:00:00:00:00:55/block\",\"device_routes\":\"192.0.2.2/0/198.51.100.2///2606:4700::1111/////,192.0.2.3/0//93.184.216.30///////\"}"}'
 assert_rpc_error paused_devices configure '{"extra":"{\"paused_devices\":\"192.0.2.4\"}"}'
 assert_rpc_error '' configure '{"enabled":1,"extra":"{\"paused_devices\":\"192.0.2.2,192.0.2.3\"}"}'
