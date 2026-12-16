@@ -551,7 +551,10 @@ release_aliases() {
 clear_rules() {
 	release_aliases || return 1
 	nft -f - <<-'EOF'
-		destroy table ip xboxdownload_openwrt
-		destroy table inet xboxdownload_openwrt_ipv6
+		# The add/delete pair is atomic and also works on kernels without nft destroy.
+		add table ip xboxdownload_openwrt
+		delete table ip xboxdownload_openwrt
+		add table inet xboxdownload_openwrt_ipv6
+		delete table inet xboxdownload_openwrt_ipv6
 	EOF
 }

@@ -38,6 +38,8 @@ while [ "$#" -gt 0 ]; do
 		https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/releases/download/*)
 			case "$1" in
 				*.pem) source=/tmp/xboxdownload-openwrt-release.pem ;;
+				*-compat_*.ipk.sig) source=/tmp/compat.sig ;;
+				*-compat_*.ipk) source=/tmp/compat.ipk ;;
 				*.ipk.sig) source=/tmp/remote.sig ;;
 				*.ipk) source=/tmp/remote.ipk ;;
 				*) exit 1 ;;
@@ -174,6 +176,7 @@ chroot "$root" sh /tmp/install.sh > "$lab/bootstrap.log" 2>&1 || { cat "$lab/boo
 grep -Fq '安装完成  0.0.0-r0' "$lab/bootstrap.log"
 grep -Fq '自动模式将使用 uhttpd' "$lab/bootstrap.log"
 grep -Fq '已读取 Release 安装清单' "$lab/bootstrap.log"
+test ! -e "$root/usr/lib/lua/luci/controller/xboxdownload_openwrt.lua"
 test ! -e "$root/tmp/github-api-requested"
 rm "$root/tmp/github-api-403"
 echo 'PASS: signed IPK first install uses the fixed Release manifest when the GitHub API returns HTTP 403'
@@ -318,3 +321,74 @@ fi
 grep -Fxq 'Legacy firewall fixture' "$root/etc/init.d/firewall"
 chroot "$root" opkg remove "$name"
 echo 'PASS: IPK recovery waits for dependencies and leaves invalid devices editable in LuCI without replacing the legacy firewall'
+
+# Model a Lua dispatcher with a residual menu.d directory (Flippy). Only
+# firmware missing the native browser modules needs the extra package.
+compat="$(dirname "$2")/$name-compat_${version}_all.ipk"
+test -s "$compat"
+mkdir -p "$root/usr/lib/lua/luci"
+touch "$root/usr/lib/lua/luci/dispatcher.lua"
+mv "$root/www/luci-static/resources/luci.js" "$lab/luci.js"
+cp "$compat" "$root/tmp/compat.ipk"
+openssl dgst -sha256 -sign "$lab/private.pem" -out "$lab/compat.sig" "$compat"
+cp "$2" "$lab/$asset"
+cp "$root/tmp/remote.sig" "$lab/$asset.sig"
+cp "$compat" "$lab/${compat##*/}"
+cp "$lab/compat.sig" "$lab/${compat##*/}.sig"
+printf '%s\n' 'Other package format' > "$lab/$name-$version.apk"
+python3 package/release-manifest.py "v$version" "$lab/$name-$version.apk" \
+	"$lab/$asset" "$root/tmp/$key" --compat "$lab/${compat##*/}" > "$root/tmp/install-manifest.json"
+printf '%s\n' invalid > "$root/tmp/compat.sig"
+if chroot "$root" sh /tmp/install.sh > "$lab/compat.log" 2>&1; then
+	echo 'Accepted a bad Lua compatibility signature' >&2
+	exit 1
+fi
+grep -Fq 'IPK 签名验证失败' "$lab/compat.log"
+test ! -e "$root/usr/libexec/rpcd/xboxdownload_openwrt"
+cp "$lab/compat.sig" "$root/tmp/compat.sig"
+cp "$lab/saved-config" "$config"
+touch "$root/tmp/luci-indexcache"
+chroot "$root" sh /tmp/install.sh > "$lab/compat.log" 2>&1 || { cat "$lab/compat.log"; exit 1; }
+grep -Fq '已安装旧版 LuCI 兼容包' "$lab/compat.log"
+test ! -e "$root/tmp/luci-indexcache"
+test ! -e "$root/www/luci-static/resources/luci.js"
+test -s "$root/www/luci-static/xboxdownload-compat/luci.js"
+grep -Fq 'prefers-color-scheme: dark' "$root/www/luci-static/xboxdownload-compat/cascade.css"
+test -s "$root/usr/lib/lua/luci/controller/xboxdownload_openwrt.lua"
+chroot "$root" opkg remove "$name-compat"
+test ! -e "$root/www/luci-static/xboxdownload-compat/luci.js"
+test -x "$root/usr/libexec/rpcd/xboxdownload_openwrt"
+chroot "$root" opkg remove "$name"
+echo 'PASS: legacy Lua installation verifies both IPKs and keeps private modules isolated'
+
+# Simulate a previous installation. A corrupt companion must block the main
+# upgrade too, and a retry must replace both packages with the same version.
+fixture_control "$name-compat"
+sed -i 's/^Version: .*/Version: 0.0.0-r0/' "$lab/$name-compat/CONTROL/control"
+"$IPK_TOOL" "$lab/$name-compat" "$root/tmp"
+cp "$1" "$root/tmp/previous.ipk"
+chroot "$root" opkg install /tmp/previous.ipk "/tmp/$name-compat_0.0.0-r0_all.ipk"
+cp "$root/tmp/$key" "$root/usr/share/xboxdownload_openwrt/release-keys/$key"
+python3 - "$root/tmp" <<'PY'
+import json
+from pathlib import Path
+import sys
+directory = Path(sys.argv[1])
+release = json.loads((directory / 'install-manifest.json').read_text())
+release.update(draft=False, prerelease=False, body='Legacy LuCI upgrade')
+(directory / 'release.json').write_text(json.dumps(release))
+PY
+printf '%s\n' invalid > "$root/tmp/compat.sig"
+reply=$(printf '{"version":"%s"}\n' "$version" | rpc update_start)
+[ -z "$(field error)" ]
+wait_phase failed
+[ "$(field error)" = signature ]
+[ "$(field current)" = 0.0.0-r0 ]
+cp "$lab/compat.sig" "$root/tmp/compat.sig"
+reply=$(printf '{"version":"%s"}\n' "$version" | rpc update_start)
+[ -z "$(field error)" ]
+wait_phase 'done'
+[ "$(field current)" = "$version" ]
+chroot "$root" opkg status "$name-compat" | grep -Fxq "Version: $version"
+test -s "$root/usr/lib/lua/luci/controller/xboxdownload_openwrt.lua"
+echo 'PASS: Lua upgrades verify both packages before installing either and update both on retry'

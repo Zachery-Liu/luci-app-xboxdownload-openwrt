@@ -3,11 +3,11 @@ set -eu
 
 # Use the host apk binary from OpenWrt 25.12 or ipkg-build from OpenWrt 24.10.
 format=apk
-if [ "${1:-}" = --ipk ]; then
-	format=ipk
-	shift
-fi
-tool=${1:?Usage: sh package/build.sh [--ipk] /path/to/packaging/tool [version[-rN]]}
+case "${1:-}" in
+	--ipk) format=ipk; shift ;;
+	--compat-ipk) format=compat; shift ;;
+esac
+tool=${1:?Usage: sh package/build.sh [--ipk|--compat-ipk] /path/to/packaging/tool [version[-rN]]}
 if [ "$(id -ru)" -ne 0 ]; then
 	echo 'Run the build as root in a Linux build environment. The OpenWrt host tool may ignore fakeroot.' >&2
 	exit 1
@@ -30,6 +30,25 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
 mkdir -p "$project/dist"
+if [ "$format" = compat ]; then
+	sh "$project/package/compat/stage.sh" "$stage" "$version"
+	mkdir "$stage/CONTROL"
+	cat > "$stage/CONTROL/control" <<EOF
+Package: $name-compat
+Version: $version
+Architecture: all
+License: AGPL-3.0-only Apache-2.0 BSD-3-Clause MIT
+Depends: $name, luci-base, rpcd
+Installed-Size: 0
+Description: Legacy Lua LuCI bridge and private browser modules for Xbox Download Helper
+EOF
+	for hook in postinst postrm; do
+		cp "$project/package/compat/refresh" "$stage/CONTROL/$hook"
+		chmod 0755 "$stage/CONTROL/$hook"
+	done
+	"$tool" "$stage" "$project/dist"
+	exit
+fi
 sh "$project/package/stage.sh" "$stage" "$format"
 if [ "$format" = ipk ]; then
 	control="$stage/CONTROL"

@@ -66,15 +66,16 @@ dns_trace_rules() {
 	local mac_match='' ipv6_rule=''
 	[ -z "$mac" ] || mac_match="ether saddr $mac "
 	if [ "$policy" = dns ]; then
-		ipv6_rule="iifname \"$lan_dev\" $mac_match meta nfproto ipv6 fib daddr . iif type local meta l4proto { tcp, udp } th dport @window limit rate 30/second meta nftrace set 1"
+		ipv6_rule="iifname \"$lan_dev\" $mac_match meta nfproto ipv6 fib daddr . iif type local meta l4proto { tcp, udp } th dport @probe_ports limit rate 30/second meta nftrace set 1"
 	fi
 	cat <<-EOF
-		destroy table inet $DNS_TRACE_TABLE
+		add table inet $DNS_TRACE_TABLE
+		delete table inet $DNS_TRACE_TABLE
 		table inet $DNS_TRACE_TABLE {
-			set window { type inet_service; flags timeout; }
+			set probe_ports { type inet_service; flags timeout; }
 			chain observe_request {
 				type filter hook prerouting priority -310; policy accept;
-				iifname "$lan_dev" ip saddr $address $mac_match ip daddr $lan_ip meta l4proto { tcp, udp } th dport @window limit rate 30/second meta nftrace set 1
+				iifname "$lan_dev" ip saddr $address $mac_match ip daddr $lan_ip meta l4proto { tcp, udp } th dport @probe_ports limit rate 30/second meta nftrace set 1
 				$ipv6_rule
 			}
 			chain observe_listener {
@@ -97,7 +98,10 @@ dns_trace_resolver_probe() {
 }
 
 dns_trace_cleanup() {
-	[ -z "$installed" ] || nft destroy table inet "$DNS_TRACE_TABLE" 7>&- 2>/dev/null
+	[ -z "$installed" ] || nft -f - 7>&- 2>/dev/null <<-EOF
+		add table inet $DNS_TRACE_TABLE
+		delete table inet $DNS_TRACE_TABLE
+	EOF
 	[ -z "$watchdog" ] || kill "$watchdog" 2>/dev/null
 	[ -z "$monitor" ] || kill "$monitor" 2>/dev/null
 	[ -z "$parser" ] || kill "$parser" 2>/dev/null
@@ -139,7 +143,7 @@ dns_trace_worker() (
 	watchdog=$!
 	sleep 1
 	if ! kill -0 "$monitor" 2>/dev/null ||
-		! nft add element inet "$DNS_TRACE_TABLE" window '{ 53 timeout 45s }' 7>&-; then
+		! nft add element inet "$DNS_TRACE_TABLE" probe_ports '{ 53 timeout 45s }' 7>&-; then
 		dns_trace_state trace_failed
 		return
 	fi

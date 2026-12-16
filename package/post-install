@@ -104,7 +104,7 @@ if [ -x /etc/init.d/xboxdownload_openwrt ]; then
 		fi
 	fi
 fi
-rm -f /tmp/luci-indexcache.* || logger -t xboxdownload_openwrt 'Could not clear the LuCI menu index cache.'
+rm -f /tmp/luci-indexcache /tmp/luci-indexcache.* || logger -t xboxdownload_openwrt 'Could not clear the LuCI menu index cache.'
 if ! refresh_rpcd; then
 	message='Xbox Download RPC registration could not be verified after installation'
 	printf '%s\n' "$message" >&2

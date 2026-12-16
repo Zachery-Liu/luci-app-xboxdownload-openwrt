@@ -1,0 +1,5 @@
+#!/bin/sh
+[ -z "$IPKG_INSTROOT" ] && [ "$IPKG_NO_SCRIPT" != 1 ] || exit 0
+rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
+# Flippy caches modules under the hex-encoded Lua module name.
+rm -f /tmp/luci-modulecache/6C7563692E636F6E74726F6C6C65722E78626F78646F776E6C6F61645F6F70656E777274

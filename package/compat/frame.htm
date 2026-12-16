@@ -1,0 +1,44 @@
+<% local root = "/luci-static/xboxdownload-compat" %>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="<%=root%>/cascade.css?v=@VERSION@">
+<style>.main-right > #maincontent { padding-top: var(--section-gap); }</style>
+<script src="<%=root%>/cbi.js?v=@VERSION@"></script>
+<script src="<%=root%>/luci.js?v=@VERSION@"></script>
+</head>
+<body class="logged-in"><div class="main-right">
+<main id="maincontent">
+<div class="container"><div id="tabmenu"><ul class="tabs">
+<% for _, item in ipairs(tabs) do %>
+<li><a href="<%=url('admin/services/xboxdownload_openwrt', item.name)%>"><%=pcdata(item.title)%></a></li>
+<% end %>
+</ul></div>
+<div id="view">正在加载 Xbox 下载助手…</div>
+</div></main></div>
+<script>
+window._ = message => ({
+	'Save & Apply': '保存并应用', 'Apply unchecked': '应用（不检查）', Save: '保存', Reset: '复位',
+	Dismiss: '关闭', Edit: '编辑', Cancel: '取消', Delete: '删除', Add: '添加'
+})[message] || message;
+
+// Only this iframe uses the legacy dispatcher. Send LuCI's CSRF token in the
+// JSON-RPC session slot. The controller authenticates the actual session cookie.
+document.addEventListener('luci-loaded', async () => {
+	const ui = await L.require('ui');
+	// Core modules have loaded privately. Resolve the original fingerprinted
+	// app and all of its imports from the main package.
+	L.env.base_url = L.env.resource;
+	await ui.instantiateView('<%=viewname%>');
+});
+window.L = new LuCI({
+	scriptname: '<%=(url():gsub("/$", ""))%>', documentroot: '/www', resource: '/luci-static/resources',
+	media: '<%=root%>', ubuspath: '<%=url("admin/services/xboxdownload_openwrt/rpc")%>',
+	sessionid: '<%=token%>', pollinterval: 5, rpctimeout: 45, nodespec: { satisfied: true },
+	requestpath: ['admin', 'services', 'xboxdownload_openwrt', '<%=tab%>']
+});
+</script>
+</body>
+</html>

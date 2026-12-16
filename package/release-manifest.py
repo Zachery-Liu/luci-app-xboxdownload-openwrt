@@ -13,6 +13,7 @@ def main():
     parser.add_argument("apk", type=Path)
     parser.add_argument("ipk", type=Path)
     parser.add_argument("public_key", type=Path)
+    parser.add_argument("--compat", type=Path)
     args = parser.parse_args()
 
     name = "luci-app-xboxdownload-openwrt"
@@ -29,7 +30,12 @@ def main():
 
     assets = []
     signature = args.ipk.with_suffix(".ipk.sig")
-    for path in (args.apk, args.ipk, signature, args.public_key):
+    paths = [args.apk, args.ipk, signature, args.public_key]
+    if args.compat:
+        if args.compat.name != f"{name}-compat_{version}_all.ipk":
+            parser.error("LuCI compatibility IPK must match the main package")
+        paths.extend([args.compat, args.compat.with_suffix(".ipk.sig")])
+    for path in paths:
         try:
             content = path.read_bytes()
         except OSError as error:

@@ -25,7 +25,7 @@ valid_version() {
 installed_version() {
 	if [ "$package_format" = ipk ]; then
 		# Status polling must not take the opkg lock while an update is running.
-		LC_ALL=C awk -v name="$name" '
+		LC_ALL=C awk -v name="${1:-$name}" '
 			/^Package: / { selected=$2 == name; version="" }
 			selected && /^Version: / { version=$2 }
 			selected && /^Status: .* installed$/ { print version; exit }
@@ -197,6 +197,60 @@ start() (
 	reply ''
 ) 8>"$UPGRADE_LOCK"
 
+prepare_package() (
+	local name=$1
+	filename=$asset
+	artifact="$work/$filename"
+	base="https://github.com/$repo/releases/download/$tag"
+	download 45 "$expected_size" "$artifact" "$base/$filename" 2>> "$update_log" ||
+		{ publish_state failed download; return 1; }
+	if [ "$package_format" = ipk ]; then
+		download 15 4096 "$work/ipk.sig" "$base/$filename.sig" 2>> "$update_log" ||
+			{ publish_state failed download; return 1; }
+	fi
+	publish_state verifying || return 1
+	hash=$(sha256sum < "$artifact") || { publish_state failed integrity; return 1; }
+	if [ "$(wc -c < "$artifact")" -ne "$expected_size" ] || [ "${hash%% *}" != "$checksum" ]; then
+		publish_state failed integrity
+		return 1
+	fi
+	if [ "$package_format" = ipk ]; then
+		openssl dgst -sha256 -verify "$keys_dir/xboxdownload-openwrt-release.pem" \
+			-signature "$work/ipk.sig" "$artifact" >> "$update_log" 2>&1 ||
+			{ publish_state failed signature; return 1; }
+		info=$(tar -xzOf "$artifact" ./control.tar.gz | tar -xzOf - ./control) ||
+			{ publish_state failed metadata; return 1; }
+		fields=$(printf '%s\n' "$info" | awk '
+			/^Package: / { name=$2 }
+			/^Version: / { version=$2 }
+			/^Architecture: / { arch=$2 }
+			END { print name, version, arch }
+		')
+		[ "$fields" = "$name $target all" ] || { publish_state failed metadata; return 1; }
+	else
+		apk --keys-dir "$keys_dir" verify "$artifact" >> "$update_log" 2>&1 ||
+			{ publish_state failed signature; return 1; }
+		info=$(LC_ALL=C apk --keys-dir "$keys_dir" adbdump "$artifact" 2>> "$update_log") ||
+			{ publish_state failed metadata; return 1; }
+		fields=$(printf '%s\n' "$info" | awk '
+			/^info:$/ { inside=1; next }
+			/^[^ ]/ { inside=0 }
+			inside && /^  name: / { name=$2 }
+			inside && /^  version: / { version=$2 }
+			inside && /^  arch: / { arch=$2 }
+			END { print name, version, arch }
+		')
+		[ "$fields" = "$name $target noarch" ] || { publish_state failed metadata; return 1; }
+	fi
+)
+
+prepare_compat() (
+	name="$name-compat"
+	find_release "$work/release.json" && [ "$latest" = "$target" ] ||
+		{ publish_state failed "${check_error:-metadata}"; return 1; }
+	prepare_package "$name"
+)
+
 worker() (
 	target=$1
 	work=$(mktemp -d /tmp/xboxdownload-release.XXXXXX) || { publish_state failed storage; return; }
@@ -210,53 +264,19 @@ worker() (
 	fi
 	filename=$asset
 	artifact="$work/$filename"
-	base="https://github.com/$repo/releases/download/$tag"
 	publish_state downloading || return
-	download 45 "$expected_size" "$artifact" "$base/$filename" 2>> "$update_log" ||
-		{ publish_state failed download; return; }
-	if [ "$package_format" = ipk ]; then
-		download 15 4096 "$work/ipk.sig" "$base/$filename.sig" 2>> "$update_log" ||
-			{ publish_state failed download; return; }
-	fi
-	publish_state verifying || return
-	hash=$(sha256sum < "$artifact") || { publish_state failed integrity; return; }
-	if [ "$(wc -c < "$artifact")" -ne "$expected_size" ] || [ "${hash%% *}" != "$checksum" ]; then
-		publish_state failed integrity
-		return
-	fi
-	if [ "$package_format" = ipk ]; then
-		openssl dgst -sha256 -verify "$keys_dir/xboxdownload-openwrt-release.pem" \
-			-signature "$work/ipk.sig" "$artifact" >> "$update_log" 2>&1 ||
-			{ publish_state failed signature; return; }
-		info=$(tar -xzOf "$artifact" ./control.tar.gz | tar -xzOf - ./control) ||
-			{ publish_state failed metadata; return; }
-		fields=$(printf '%s\n' "$info" | awk '
-			/^Package: / { name=$2 }
-			/^Version: / { version=$2 }
-			/^Architecture: / { arch=$2 }
-			END { print name, version, arch }
-		')
-		[ "$fields" = "$name $target all" ] || { publish_state failed metadata; return; }
-	else
-		apk --keys-dir "$keys_dir" verify "$artifact" >> "$update_log" 2>&1 ||
-			{ publish_state failed signature; return; }
-		info=$(LC_ALL=C apk --keys-dir "$keys_dir" adbdump "$artifact" 2>> "$update_log") ||
-			{ publish_state failed metadata; return; }
-		fields=$(printf '%s\n' "$info" | awk '
-			/^info:$/ { inside=1; next }
-			/^[^ ]/ { inside=0 }
-			inside && /^  name: / { name=$2 }
-			inside && /^  version: / { version=$2 }
-			inside && /^  arch: / { arch=$2 }
-			END { print name, version, arch }
-		')
-		[ "$fields" = "$name $target noarch" ] || { publish_state failed metadata; return; }
+	prepare_package "$name" || return
+	compat=
+	if [ "$package_format" = ipk ] && [ -n "$(installed_version "$name-compat")" ]; then
+		# Verify both signatures and control records before handing either file to opkg.
+		prepare_compat || return
+		compat="$work/$name-compat_${target}_all.ipk"
 	fi
 	[ ! -f "$istore_meta" ] || { publish_state failed istore; return; }
 	publish_state installing || return
 	if [ "$package_format" = ipk ]; then
 		opkg update >> "$update_log" 2>&1 || { publish_state failed feeds; return; }
-		opkg install "$artifact" >> "$update_log" 2>&1 || { publish_state failed install; return; }
+		opkg install "$artifact" ${compat:+"$compat"} >> "$update_log" 2>&1 || { publish_state failed install; return; }
 	else
 		if ! command -v flock >/dev/null 2>&1; then
 			printf '%s\n' '未找到 flock，正在从系统软件源安装。' >> "$update_log"
@@ -271,6 +291,10 @@ worker() (
 			{ publish_state failed install; return; }
 	fi
 	[ "$(installed_version)" = "$target" ] || { publish_state failed install; return; }
+	if [ -n "$compat" ] && [ "$(installed_version "$name-compat")" != "$target" ]; then
+		publish_state failed install
+		return
+	fi
 	if [ "$(uci -q get xboxdownload_openwrt.main.enabled)" = 1 ] &&
 		! configured_service_ready; then
 		publish_state failed service

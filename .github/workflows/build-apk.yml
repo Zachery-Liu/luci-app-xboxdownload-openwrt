@@ -223,8 +223,11 @@ jobs:
           else
             sudo env SOURCE_DATE_EPOCH="$epoch" sh package/build.sh --ipk "$tool"
           fi
+          main=(dist/luci-app-xboxdownload-openwrt_*.ipk)
+          version=${main[0]#dist/luci-app-xboxdownload-openwrt_}
+          sudo env SOURCE_DATE_EPOCH="$epoch" sh package/build.sh --compat-ipk "$tool" "${version%_all.ipk}"
           rootfs="$RUNNER_TEMP/ipk-rootfs.tar.gz"
-          sudo env OPENWRT_ROOTFS="$rootfs" IPK_TOOL="$tool" sh tests/install-ipk.sh "$previous" dist/*.ipk
+          sudo env OPENWRT_ROOTFS="$rootfs" IPK_TOOL="$tool" sh tests/install-ipk.sh "$previous" "${main[0]}"
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/reliability.sh
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/ipv6-devices.sh
           sudo env OPENWRT_ROOTFS="$rootfs" sh tests/side-router.sh
@@ -297,7 +300,8 @@ jobs:
           sha256sum --check SHA256SUMS.ipk
           test -f "$ipk"
           apk_tool="$RUNNER_TEMP/${IMAGEBUILDER_ARCHIVE%.tar.zst}/staging_dir/host/bin/apk"
-          sh ../package/sign-release.sh "$apk_tool" "$package" "$ipk"
+          compat="luci-app-xboxdownload-openwrt-compat_${version}_all.ipk"
+          sh ../package/sign-release.sh "$apk_tool" "$package" "$ipk" "$compat"
           unset APK_SIGNING_KEY
           sha256sum "$package" > "$package.sha256"
           cp ../package/xboxdownload-openwrt-release.pem .
@@ -322,9 +326,11 @@ jobs:
           test -f "$ipk"
           ipk_checksum="$ipk.sha256"
           sha256sum "$ipk" > "$ipk_checksum"
+          compat="luci-app-xboxdownload-openwrt-compat_${version}_all.ipk"
+          sha256sum "$compat" > "$compat.sha256"
           manifest=install-manifest.json
-          python3 ../package/release-manifest.py "$RELEASE_TAG" "$package" "$ipk" "$public_key" > "$manifest"
-          assets=("$package" "$checksum" "$public_key" "$ipk" "$ipk_checksum" "$ipk.sig" "$manifest")
+          python3 ../package/release-manifest.py "$RELEASE_TAG" "$package" "$ipk" "$public_key" --compat "$compat" > "$manifest"
+          assets=("$package" "$checksum" "$public_key" "$ipk" "$ipk_checksum" "$ipk.sig" "$compat" "$compat.sha256" "$compat.sig" "$manifest")
           tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq '.sha')
           test "$tag_commit" = "$GITHUB_SHA"
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

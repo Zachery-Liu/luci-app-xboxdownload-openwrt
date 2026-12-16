@@ -337,6 +337,40 @@ report_http_backends() (
 	fi
 )
 
+needs_lua_compat() {
+	local module
+	[ "$manager" = opkg ] && [ -f /usr/lib/lua/luci/dispatcher.lua ] || return 1
+	for module in luci form rpc ui; do
+		[ -s "/www/luci-static/resources/$module.js" ] || return 0
+	done
+	return 1
+}
+
+# Verify both packages before changing the installation. Keep the main package's
+# metadata and recovery checks independent of the optional IPK.
+compat_ipk() (
+	name="$name-compat"
+	file="${name}_${version}_all.ipk"
+	artifact="$work/$file"
+	if [ "$1" = verify ]; then
+		printf '%s\n' "$assets" | grep -Fxq "$file" &&
+			printf '%s\n' "$assets" | grep -Fxq "$file.sig" ||
+			fail '此版本缺少旧版 LuCI 兼容包或签名，无法在该固件上显示管理界面。'
+		digest=$(jsonfilter -i "$metadata" -e "@.assets[@.name=\"$file\"].digest") ||
+			fail '无法读取兼容包校验值。'
+		download "$artifact" "$base/$file" && download "$work/ipk.sig" "$base/$file.sig" ||
+			fail '旧版 LuCI 兼容包或签名下载失败。'
+		hash_matches "$artifact" "${digest#sha256:}" && [ "$digest" = "sha256:${digest#sha256:}" ] ||
+			fail '旧版 LuCI 兼容包的 SHA-256 校验失败。'
+		verify_ipk
+		printf '%s\n' "$info" > "$work/compat.control"
+	else
+		info=$(cat "$work/compat.control")
+		install_ipk
+		[ "$(installed_version)" = "$version" ] || fail '无法确认 LuCI 兼容包版本。'
+	fi
+)
+
 install_main() {
 	name=luci-app-xboxdownload-openwrt
 	repo=Zachery-Liu/$name
@@ -360,6 +394,11 @@ install_main() {
 		opkg) format=IPK; prefix="${name}_"; suffix=_all.ipk; file_pattern="^${name}_[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+_all\.ipk$" ;;
 	esac
 	passed "OpenWrt，包管理器 $manager"
+	compat=0
+	if needs_lua_compat; then
+		compat=1
+		passed '检测到旧版 Lua LuCI，将同时安装界面兼容包'
+	fi
 	if command -v curl >/dev/null 2>&1; then
 		downloader=curl
 	elif command -v uclient-fetch >/dev/null 2>&1; then
@@ -437,6 +476,10 @@ install_main() {
 	if [ "$manager" = opkg ]; then
 		download "$work/ipk.sig" "$base/$file.sig" || fail 'IPK 签名下载失败。'
 		verify_ipk
+		if [ "$compat" = 1 ]; then
+			compat_ipk verify
+			passed 'LuCI 兼容包 SHA-256、签名及版本'
+		fi
 	else
 		verify_apk
 	fi
@@ -446,6 +489,10 @@ install_main() {
 	step 5/5 "安装 $format"
 	if [ "$manager" = opkg ]; then
 		install_ipk
+		if [ "$compat" = 1 ]; then
+			compat_ipk install
+			passed '已安装旧版 LuCI 兼容包'
+		fi
 	else
 		install_apk
 	fi

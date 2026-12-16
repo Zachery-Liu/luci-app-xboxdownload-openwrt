@@ -44,8 +44,10 @@ refresh_rpcd_after_removal() {
 status=0
 # Retry in case apk completed removal after a failed pre-deinstall hook.
 if ! nft -f - <<'EOF'
-destroy table ip xboxdownload_openwrt
-destroy table inet xboxdownload_openwrt_ipv6
+add table ip xboxdownload_openwrt
+delete table ip xboxdownload_openwrt
+add table inet xboxdownload_openwrt_ipv6
+delete table inet xboxdownload_openwrt_ipv6
 EOF
 then
 	echo 'Could not remove Xbox Download firewall rules after package removal.' >&2
@@ -54,7 +56,7 @@ fi
 history=/etc/xboxdownload_openwrt
 rm -f "$history/installed-at" "$history/checked-at"
 rmdir "$history" 2>/dev/null || true
-rm -f /tmp/luci-indexcache.*
+rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
 if ! refresh_rpcd_after_removal; then
 	message='Xbox Download RPC cleanup could not be verified after package removal'
 	printf '%s\n' "$message" >&2

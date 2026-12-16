@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from ipaddress import ip_address, ip_interface
 from pathlib import Path
 from urllib.parse import urlparse
@@ -178,7 +179,7 @@ children = {path.rsplit('/', 1)[1]: dict(page, satisfied=True) for path, page in
 entry = dict(menu[prefix], satisfied=True, children=children)
 tree = {'children': {'admin': {'satisfied': True, 'title': '管理', 'children': {'services': {'satisfied': True, 'title': '服务', 'children': {'xboxdownload_openwrt': entry}}}}}}
 
-def serve_luci(page, theme, state, requests, loads, menu_script='menu-bootstrap'):
+def serve_luci(page, theme, state, requests, loads, menu_script='menu-bootstrap', legacy=False):
     def serve(route):
         path = urlparse(route.request.url).path
         if path.startswith('/cgi-bin/luci/' + prefix):
@@ -202,7 +203,8 @@ def serve_luci(page, theme, state, requests, loads, menu_script='menu-bootstrap'
             return route.fulfill(content_type='text/css', body=theme)
         if path == '/luci-static/resources/xboxdownload_openwrt/logo.svg':
             return route.fulfill(path=str(root / 'docs/assets/logo.svg'), content_type='image/svg+xml')
-        for directory in [local, openwrt]:
+        # A Lua-only firmware has none of the modern system JS modules.
+        for directory in ([local] if legacy else [local, openwrt]):
             file = directory / path.lstrip('/')
             if file.is_file():
                 return route.fulfill(path=str(file), content_type='text/javascript' if file.suffix == '.js' else None)
@@ -1030,8 +1032,57 @@ def check_diagnostic_exports(browser, theme):
     page.close()
 
 
+def check_legacy_frame(browser):
+    page = browser.new_page(color_scheme='light')
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    serve_luci(page, '', initial.copy(), [], [], legacy=True)
+    compat = root / 'package/compat'
+    static = '/luci-static/xboxdownload-compat'
+    page.route('http://luci.test' + static + '/**', lambda route: route.fulfill(
+        path=str(compat / 'vendor' / Path(urlparse(route.request.url).path).name)))
+
+    # Render the frame with the source menu and the existing fake RPC endpoint.
+    template = (compat / 'frame.htm').read_text(encoding='utf-8')
+    tabs = ''.join(f'<li><a href="{base_url}/{name}">{item["title"]}</a></li>'
+                   for name, item in children.items())
+    template = re.sub(r'<% for .*?<% end %>', tabs, template, flags=re.S)
+    template = template.split('<!doctype html>', 1)[1]
+    template = template.replace('<%=root%>', static).replace('@VERSION@', 'test')
+    template = template.replace('<%=(url():gsub("/$", ""))%>', '/cgi-bin/luci')
+    template = template.replace('<%=url("admin/services/xboxdownload_openwrt/rpc")%>', '/ubus')
+    template = template.replace('<%=token%>', '0' * 32)
+
+    def render(route):
+        tab = urlparse(route.request.url).path.rsplit('/', 1)[1]
+        doc = template.replace('<%=tab%>', tab).replace('<%=viewname%>', children[tab]['action']['path'])
+        route.fulfill(content_type='text/html; charset=utf-8', body='<!doctype html>' + doc)
+
+    page.route(base_url + '/**', render)
+    page.route('http://luci.test/shell', lambda route: route.fulfill(
+        content_type='text/html', body=f'<iframe width="1000" height="680" src="{base_url}/service"></iframe>'))
+    page.goto('http://luci.test/shell')
+    frame = page.frame_locator('iframe')
+    expect(frame.locator('.xb-state')).to_have_text('服务运行中')
+    for name, item in children.items():
+        frame.locator('#tabmenu').get_by_role('link', name=item['title'], exact=True).click()
+        expect(frame.locator('#tabmenu [aria-current="page"]')).to_have_text(item['title'])
+        expect(frame.locator('.xb-app')).to_be_visible()
+    frame.locator('#tabmenu').get_by_role('link', name='设置', exact=True).click()
+    deployment = frame.get_by_label('部署模式', exact=True)
+    deployment.select_option('shared')
+    for scheme in ('light', 'dark', 'light'):
+        page.emulate_media(color_scheme=scheme)
+        expect(frame.locator('html')).to_have_css('color-scheme', scheme)
+        expect(deployment).to_have_value('shared')
+    assert not errors, errors
+    page.close()
+
+
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(channel=os.environ.get('PLAYWRIGHT_CHANNEL'), headless=True)
+    check_legacy_frame(browser)
+    print('PASS: Lua compatibility frame loads all tabs without system JS and follows browser color changes')
     check_deployment(browser, bootstrap)
     print('PASS: gateway and both side router modes, address selection and DNS-only settings')
     check_rpc_recovery(browser, bootstrap)

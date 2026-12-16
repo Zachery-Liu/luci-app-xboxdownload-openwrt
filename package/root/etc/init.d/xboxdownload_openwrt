@@ -300,8 +300,10 @@ write_firewall() {
 		tcp_ports="$dns_ports, $HTTP_PORT"
 	fi
 	cat <<-EOF
-		destroy table ip xboxdownload_openwrt
-		destroy table inet xboxdownload_openwrt_ipv6
+		add table ip xboxdownload_openwrt
+		delete table ip xboxdownload_openwrt
+		add table inet xboxdownload_openwrt_ipv6
+		delete table inet xboxdownload_openwrt_ipv6
 		table ip xboxdownload_openwrt {
 		$https_map
 		$side_chain

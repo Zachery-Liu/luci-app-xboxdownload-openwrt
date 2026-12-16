@@ -65,4 +65,27 @@ $(if $(CONFIG_USE_APK),,[ "$${1:-}" = remove ] || exit 0)
 $(file <$(XBOXDOWNLOAD_SOURCE)/package/post-deinstall)
 endef
 
+define Package/$(PKG_NAME)-compat
+  SECTION:=luci
+  CATEGORY:=LuCI
+  SUBMENU:=3. Applications
+  TITLE:=Xbox Download Helper legacy Lua LuCI support
+  PKGARCH:=all
+  DEPENDS:=+$(PKG_NAME) +rpcd @!USE_APK
+  LICENSE:=AGPL-3.0-only Apache-2.0 BSD-3-Clause MIT
+endef
+
+define Package/$(PKG_NAME)-compat/install
+	sh "$(XBOXDOWNLOAD_SOURCE)/package/compat/stage.sh" "$(1)" "$(PKG_VERSION)-r$(PKG_RELEASE)"
+endef
+
+define Package/$(PKG_NAME)-compat/postinst
+$(file <$(XBOXDOWNLOAD_SOURCE)/package/compat/refresh)
+endef
+
+define Package/$(PKG_NAME)-compat/postrm
+$(file <$(XBOXDOWNLOAD_SOURCE)/package/compat/refresh)
+endef
+
 $(eval $(call BuildPackage,$(PKG_NAME)))
+$(eval $(call BuildPackage,$(PKG_NAME)-compat))
