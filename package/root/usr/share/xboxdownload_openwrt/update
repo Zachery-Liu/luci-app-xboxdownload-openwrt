@@ -48,9 +48,11 @@ compare_versions() {
 }
 
 download() {
+	local timeout=$1 limit=$2 output=$3 url=$4
+	shift 4
 	curl -q --fail --silent --show-error --location --max-redirs 5 \
-		--proto '=https' --proto-redir '=https' --connect-timeout 4 \
-		--max-time "$1" --max-filesize "$2" --output "$3" "$4"
+		--proto '=https' --proto-redir '=https' --connect-timeout 15 \
+		--max-time "$timeout" --max-filesize "$limit" "$@" --output "$output" "$url"
 }
 
 find_release() {
@@ -102,7 +104,7 @@ find_release() {
 
 lookup() {
 	check_error=network
-	download 8 98304 "$1" "https://api.github.com/repos/$repo/releases/latest" &&
+	download 15 98304 "$1" "https://api.github.com/repos/$repo/releases/latest" &&
 		find_release "$1"
 }
 
@@ -202,10 +204,13 @@ prepare_package() (
 	filename=$asset
 	artifact="$work/$filename"
 	base="https://github.com/$repo/releases/download/$tag"
-	download 45 "$expected_size" "$artifact" "$base/$filename" 2>> "$update_log" ||
+	# Only retry background downloads; the synchronous RPC check must stay bounded.
+	download 60 "$expected_size" "$artifact" "$base/$filename" \
+		--retry 2 --retry-delay 1 --retry-max-time 90 --retry-connrefused 2>> "$update_log" ||
 		{ publish_state failed download; return 1; }
 	if [ "$package_format" = ipk ]; then
-		download 15 4096 "$work/ipk.sig" "$base/$filename.sig" 2>> "$update_log" ||
+		download 30 4096 "$work/ipk.sig" "$base/$filename.sig" \
+			--retry 2 --retry-delay 1 --retry-max-time 90 --retry-connrefused 2>> "$update_log" ||
 			{ publish_state failed download; return 1; }
 	fi
 	publish_state verifying || return 1
