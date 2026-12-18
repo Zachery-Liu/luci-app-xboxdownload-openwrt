@@ -113,16 +113,25 @@ function loadFavorites() {
 	return favorites;
 }
 
-function formatResult(result) {
+const fakeIpHint = '可能是代理的 Fake-IP，请检查代理 DNS 设置并使用真实公网 IP。';
+
+function formatResult(result, group) {
 	if (!result) return '待测速';
 	if (result.ok && result.capped) return '预算限量样本';
 	if (result.ok && result.shortSample) return '样本不足';
 	if (result.ok && result.exit === 28) return '超时前样本';
 	if (result.ok) return '可用';
+	if (result.error === 'fake_ip') return fakeIpHint;
+	if (result.error === 'cdn_family') return '该线路仅支持公网 IPv4';
 	if (result.error === 'cdn') return '需要公网 IP';
 	if (result.error === 'sample') return result.rtt ? '仅延迟（样本不可用）' : '样本不可用 · Ping 无响应';
 	if (result.error) return '测速请求失败';
-	if (result.exit === 28) return '超时';
+	if (result.exit === 28) return '超时，请延长单节点超时或换节点';
+	if (result.exit === 6) return '域名解析失败，请检查 DNS';
+	if (result.exit === 7) return '无法连接，请换节点重试';
+	if (result.code === '403') return 'HTTP 403 拒绝访问，请换节点重试';
+	if (result.code === '404') return cn1Targets.has(group) ?
+		'HTTP 404 未找到样本，请更换测速文件' : 'HTTP 404 未找到样本，请换节点重试';
 	if (result.exit === 63) return '节点未按限量返回';
 	if (result.code && result.code !== '000') return 'HTTP ' + result.code;
 	return '连接失败';
@@ -355,7 +364,8 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			control.setAttribute('aria-label', text === '选用' ? '选用节点 ' + ip : text);
 		}
 
-		function refreshControls(rows, matchCount) {
+		function refreshControls(rows, matches) {
+			const matchCount = matches.length - Number(current().nodes.has(''));
 			const busy = testing || loading;
 			const group = activeTarget();
 			source.disabled = busy;
@@ -377,12 +387,14 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			test.hidden = testing;
 			testDefault.disabled = busy || configurationBusy();
 			testDefault.hidden = favoritesOnly.checked;
-			const fastestResult = bestResult();
-			bestSummary.hidden = !fastestResult || testing;
-			if (fastestResult && !testing) {
+			const filtered = query.value.trim() || (!favoritesOnly.checked && (regionField.hidden ? carrier.value : region.value));
+			const fastestResult = testing ? null : bestResult(matches, filtered);
+			best.dataset.ip = fastestResult?.ip || '';
+			bestSummary.hidden = !fastestResult;
+			if (fastestResult) {
 				const node = current().nodes.get(fastestResult.ip);
 				fastest.replaceChildren(
-					E('strong', {}, [formatResult(fastestResult) === '超时前样本' ? '最快（超时前样本）' : '最快']),
+					E('strong', {}, [(filtered ? '筛选内最快' : '最快') + (fastestResult.exit === 28 ? '（超时前样本）' : '')]),
 					E('span', { class: 'xb-best-node' }, [fastestResult.ip]),
 					node && node.location ? E('span', { class: 'xb-muted' }, [node.location]) : '',
 					E('strong', { class: 'xb-rate' }, [speedText(fastestResult)])
@@ -393,7 +405,6 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			stop.hidden = !testing;
 			selectPage.disabled = busy || !rows.some(row => row.ip);
 			selectAll.disabled = busy || matchCount === 0;
-			const filtered = query.value.trim() || (!favoritesOnly.checked && (regionField.hidden ? carrier.value : region.value));
 			selectAll.textContent = (filtered ? '全选筛选结果' : '全选结果') + '（' + matchCount + '）';
 			clear.disabled = busy || current().selected.size === 0;
 			counter.textContent = '已选 ' + current().selected.size + ' 个节点';
@@ -406,9 +417,11 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 				settingsSummary.textContent += ' · 整批上限 ' + trafficText(budget);
 		}
 
-		function bestResult() {
+		function bestResult(matches, filtered) {
 			let bestNode = null;
-			current().nodes.forEach(function(row) {
+			matches.forEach(function(row) {
+				// The default DNS result stays visible but has no carrier or region to filter.
+				if (filtered && !row.ip) return;
 				const result = measurement(row);
 				if (result?.rankable && (!bestNode || Number(result.speed) > Number(bestNode.speed)))
 					bestNode = result;
@@ -423,9 +436,26 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			renderTable();
 		}
 
+		const visibleCells = new Map();
+		function measurementCells(result) {
+			const icmpDelay = result?.icmpMs == null ? '' : result.icmpMs + ' ms';
+			const tcpDelay = result?.tcpMs == null ? '' : result.tcpMs + ' ms';
+			const received = result?.ok && (result.exit === 28 || result.capped || result.shortSample) ?
+				E('small', { class: 'xb-result-bytes xb-muted' }, ['实收 ' + (Number(result.bytes) / bytesPerMiB).toFixed(2) + ' MiB']) : '';
+			return [
+				E('div', {}, [
+					E('strong', { class: 'xb-rate' }, [result && result.ok ? speedText(result) : '—']),
+					icmpDelay ? E('small', { class: 'xb-mobile-delay xb-muted' }, ['ICMP ' + icmpDelay]) : '',
+					tcpDelay ? E('small', { class: 'xb-mobile-delay xb-muted' }, ['TCP ' + tcpDelay]) : ''
+				]),
+				E('span', {}, [result?.ttl || '—']), E('span', {}, [icmpDelay || '—']), E('span', {}, [tcpDelay || '—']),
+				E('div', { class: result ? '' : 'xb-muted' }, [formatResult(result, activeTarget()), received])
+			];
+		}
+
 		function renderTable() {
+			visibleCells.clear();
 			const { rows, matches, pages } = pageRows();
-			const matchCount = matches.length - Number(current().nodes.has(''));
 			const selection = selectedNode(activeTarget());
 			const busy = testing || loading;
 			const scope = favoriteScope();
@@ -456,7 +486,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 				checkbox.addEventListener('change', function() {
 					if (checkbox.checked) current().selected.add(row.ip);
 					else current().selected.delete(row.ip);
-					refreshControls(rows, matchCount);
+					refreshControls(rows, matches);
 				});
 				const label = E('strong', { class: 'xb-ip', title: row.ip ? '双击测速' : '' }, [row.ip || (result && result.ip) || '默认节点']);
 				label.addEventListener('dblclick', function() { run([row.ip]); });
@@ -470,21 +500,13 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 				favorite.setAttribute('aria-label', (saved ? '编辑收藏 ' : '收藏节点 ') + row.ip);
 				favorite.disabled = busy;
 				favorite.addEventListener('click', () => editFavorite(row.ip));
-				const icmpDelay = result?.icmpMs == null ? '' : result.icmpMs + ' ms';
-				const tcpDelay = result?.tcpMs == null ? '' : result.tcpMs + ' ms';
-				const received = result?.ok && (result.exit === 28 || result.capped || result.shortSample) ?
-					E('small', { class: 'xb-result-bytes xb-muted' }, ['实收 ' + (Number(result.bytes) / bytesPerMiB).toFixed(2) + ' MiB']) : '';
+				const cells = measurementCells(result);
+				if (testing) visibleCells.set(row.ip, cells);
 				return [
 					row.ip ? checkbox : '—',
 					E('div', { class: 'xb-node' }, [label, row.location ? E('small', { class: 'xb-muted' }, [row.location]) : '',
 						saved?.note ? E('small', { class: 'xb-muted' }, [saved.note]) : '']),
-					E('div', {}, [
-						E('strong', { class: 'xb-rate' }, [result && result.ok ? speedText(result) : '—']),
-						icmpDelay ? E('small', { class: 'xb-mobile-delay xb-muted' }, ['ICMP ' + icmpDelay]) : '',
-						tcpDelay ? E('small', { class: 'xb-mobile-delay xb-muted' }, ['TCP ' + tcpDelay]) : ''
-					]),
-					result && result.ttl ? result.ttl : '—', icmpDelay || '—', tcpDelay || '—',
-					E('div', { class: result ? '' : 'xb-muted' }, [formatResult(result), received]),
+					...cells,
 					actionIp || row.ip ? E('div', { class: 'xb-row' }, [actionIp ? use : '', row.ip ? favorite : '']) : '—'
 				];
 			});
@@ -505,7 +527,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			pager.textContent = matches.length + ' 个节点 · ' + (page + 1) + ' / ' + pages + ' 页';
 			previous.disabled = page === 0;
 			next.disabled = page + 1 >= pages;
-			refreshControls(rows, matchCount);
+			refreshControls(rows, matches);
 		}
 
 		async function loadList() {
@@ -560,7 +582,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			testing = true;
 			cancelled = false;
 			renderTable();
-			let done = 0;
+			let done = 0, success = 0, timedOut = 0, latencyOnly = 0;
 			let serverBusy = false;
 			let pingOnly = false;
 			let downloaded = 0;
@@ -611,17 +633,30 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 						const lookup = Number(result.namelookup);
 						result.tcpMs = Number.isFinite(connect) && connect > 0 && lookup >= 0 && connect >= lookup ?
 							Math.round((connect - lookup) * 1000000) / 1000 : null;
-						if (group === 'app' && result.sample_id)
-							entry.appSample = result.sample_id;
+						if (result.exit === 28) timedOut++;
+						else if (result.ok) success++;
+						else if (result.error === 'sample' && result.rtt) latencyOnly++;
+						const sampleChanged = group === 'app' && result.sample_id && entry.appSample !== result.sample_id;
+						if (sampleChanged) entry.appSample = result.sample_id;
 						addNode(entry.nodes, ip, ip ? '' : '默认解析');
 						entry.nodes.get(ip).measurements[key] = result;
 						done++;
-						renderTable();
+						// Keep the visible page stable until the final sort. A store sample change
+						// invalidates earlier measurements, so refresh all visible cells in that case.
+						if (done < ips.length && !cancelled && !budgetStop) {
+							const cells = visibleCells.get(ip);
+							if (sampleChanged) renderTable();
+							else if (cells) measurementCells(result).forEach((cell, i) => cells[i].replaceWith(cell));
+						}
 					}
 				}
-				progress.textContent = serverBusy ? '路由器正在执行另一项测速，请稍后重试。' :
-					(cancelled ? '已停止' : budgetStop || '测速完成') + ' · ' + done + '/' + ips.length +
-					(budget ? ' · 已确认下载 ' + trafficText(downloaded) + ' / ' + trafficText(budget) : '') +
+				const outcome = serverBusy ? '路由器正在执行另一项测速，请稍后重试。' :
+					cancelled ? '已停止' : budgetStop || '测速完成';
+				const summary = ips.length > 1 && done ?
+					' · 成功 ' + success + ' · 失败 ' + (done - success - timedOut - latencyOnly) + ' · 超时 ' + timedOut +
+					(latencyOnly ? ' · 仅延迟 ' + latencyOnly : '') : '';
+				progress.textContent = outcome + ' · ' + done + '/' + ips.length +
+					(budget ? ' · 已确认下载 ' + trafficText(downloaded) + ' / ' + trafficText(budget) : '') + summary +
 					(pingOnly ? ' · 微软商店样本暂不可用，本批仅测延迟。再次开始将重新取样。' : '');
 				if (!sort) {
 					sort = 'speed';
@@ -700,6 +735,10 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			renderTable();
 			try {
 				const response = await validateAddresses('nodes', ips.join('\n'));
+				if (response?.error === 'fake_ip') {
+					progress.textContent = fakeIpHint;
+					return;
+				}
 				if (response?.error === 'cdn') {
 					progress.textContent = '请检查列表，所有节点都必须是有效的公网 CDN IP。';
 					return;
@@ -723,7 +762,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 		});
 		test.addEventListener('click', function() { run(Array.from(current().selected)); });
 		testDefault.addEventListener('click', function() { run(['']); });
-		best.addEventListener('click', function() { useNode(bestResult()?.ip); });
+		best.addEventListener('click', function() { useNode(best.dataset.ip); });
 		function stopTest() {
 			if (!testing || cancelled) return;
 			cancelled = true;

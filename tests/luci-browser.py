@@ -76,7 +76,15 @@ def configure_reply(state, call, requests):
             state['_status_failures'] -= 1
             return {'jsonrpc': '2.0', 'id': call['id'],
                     'error': {'code': -32000, 'message': 'Object not found'}}
+        if '_status_calls' in state:
+            state['_status_calls'].append(dict(args))
         data = state.copy()
+        if args.get('logs') not in (None, 'forward'):
+            data.pop('log', None)
+        if args.get('logs') not in (None, 'service'):
+            data.pop('service_log', None)
+        if args.get('check_conflict') == 0:
+            data.pop('dns_nat_conflict', None)
     elif method == 'update_status':
         data = {'current': '1.2.0-r0', 'phase': 'idle', 'installed_at': 1700000000,
                 'checked_at': state.get('_checked_at'), 'package_format': state.get('_package_format', 'apk'),
@@ -146,6 +154,8 @@ def configure_reply(state, call, requests):
     elif method == 'validate_addresses':
         if args['kind'] == 'client':
             data = {'error': '' if lan_client(args['addresses']) else 'client_subnet'}
+        elif any(ip.startswith(('198.18.', '198.19.')) for ip in args['addresses'].splitlines()):
+            data = {'error': 'fake_ip'}
         else:
             data = {'error': '' if all(ip_address(value).is_global for value in args['addresses'].splitlines())
                     else 'cdn'}
@@ -159,7 +169,7 @@ def configure_reply(state, call, requests):
         state.setdefault('_diagnostic_scopes', []).append(args['scope'])
         data = state.get('_diagnostic_exports', {}).get(args['scope'], {'error': 'diagnostic_no_run'})
     elif method == 'import_nodes':
-        data = {'origin': 'github', 'nodes': '93.184.216.21\t示例节点'}
+        data = {'origin': 'github', 'nodes': state.get('_nodes', '93.184.216.21\t示例节点')}
     elif method == 'probe':
         state.setdefault('_probes', []).append(dict(args))
         maximum = args.get('max_bytes') or int(args.get('sample', 50)) * 1048576
@@ -514,6 +524,19 @@ def check_deployment(browser, theme):
     expect(notice).to_be_visible()
     deployment.select_option('gateway')
     expect(notice).to_be_hidden()
+    page.close()
+
+
+def check_fib_notice(browser, theme):
+    page = browser.new_page()
+    state = dict(initial, running=False, error='nft_fib', _configure_error='nft_fib')
+    serve_luci(page, theme, state, [], [])
+    page.goto(base_url + '/service')
+    notice = page.locator('.xb-error').filter(has_text='kmod-nft-fib')
+    expect(notice).to_contain_text('使用系统设置')
+    expect(notice).not_to_contain_text('已恢复原设置')
+    page.get_by_role('button', name='重试启动').click()
+    expect(page.get_by_text('已恢复原设置。IPv6 DNS 接管规则校验失败。', exact=False)).to_be_visible()
     page.close()
 
 
@@ -965,6 +988,94 @@ def check_favorite_nodes(browser, theme):
     page.close()
 
 
+def check_status_scope(browser, theme):
+    page = browser.new_page()
+    state = dict(initial, _status_calls=[], service_log='Plugin started',
+                 dns_nat_conflict=dict(chain='inet test / dns', priority=-120, plugin_priority=-110))
+    serve_luci(page, theme, state, [], [])
+    page.goto(base_url + '/service')
+    conflict = page.get_by_text('检测到 DNS 接管可能冲突', exact=True)
+    expect(conflict).to_be_visible()
+    calls = state['_status_calls']
+    assert calls[0] == {'logs': 'none', 'check_conflict': 1}, calls
+    state['stats'] = {'dns_queries': 123}
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(page.get_by_role('region', name='运行统计').get_by_text('123', exact=True)).to_be_visible()
+    assert calls[-1] == {'logs': 'none', 'check_conflict': 0}, calls
+    expect(conflict).to_be_visible()
+    del state['dns_nat_conflict']
+    page.evaluate("""() => {
+        const now = Date.now;
+        Date.now = () => now() + 61000;
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    expect(conflict).to_be_hidden()
+    assert calls[-1]['check_conflict'] == 1, calls
+    menu = page.locator('#tabmenu')
+    menu.get_by_role('link', name='日志', exact=True).click()
+    expect(page.get_by_role('table').filter(has_text='HTTP 302')).to_be_visible()
+    assert any(call['logs'] == 'forward' for call in calls), calls
+    page.get_by_role('link', name='插件日志', exact=True).click()
+    expect(page.get_by_role('textbox', name='插件日志记录')).to_have_value('Plugin started')
+    assert calls[-1]['logs'] == 'service', calls
+    menu.get_by_role('link', name='设备', exact=True).click()
+    state['log'] = state['log'].replace('17:14:20', '19:25:36')
+    calls.clear()
+    page.get_by_role('button', name='编辑设备 192.168.1.156').click()
+    expect(page.get_by_text('最近 302 19:25:36', exact=False)).to_be_visible()
+    assert any(call['logs'] == 'forward' for call in calls), calls
+    page.close()
+
+
+def check_speed_results(browser, theme):
+    page = browser.new_page()
+    nodes = '\n'.join(f'93.184.216.{i}\t' + ('上海电信' if i == 21 else '北京联通') for i in range(21, 26))
+    state = dict(initial, _nodes=nodes, _probe_results={
+        '93.184.216.21': {'speed': '5000000'},
+        '93.184.216.23': {'code': '403', 'exit': 22, 'bytes': '0'},
+        '93.184.216.24': {'code': '404', 'exit': 22, 'bytes': '0'},
+        '93.184.216.25': {'code': '000', 'exit': 28, 'bytes': '0'},
+        '': {'error': 'fake_ip', 'ip': '', 'bytes': '1024'}
+    })
+    serve_luci(page, theme, state, [], [])
+    page.goto(base_url + '/speed')
+    app = page.locator('.xb-app')
+    app.get_by_role('button', name='本页全选').click()
+    pending = hold_rpc(page, 'probe')
+    app.get_by_role('button', name='开始测速').click()
+    table = app.locator('.xb-node-table')
+    table.evaluate("el => el.dataset.batch = 'stable'")
+    expect(app.locator('.xb-progress')).to_contain_text('1/5')
+    def release_probe():
+        for _ in range(100):
+            if pending:
+                pending.pop().fallback()
+                return
+            page.wait_for_timeout(20)
+        raise AssertionError('Missing probe request')
+    release_probe()
+    expect(table.get_by_text('可用', exact=True)).to_be_visible()
+    expect(table).to_have_attribute('data-batch', 'stable')
+    for _ in range(4):
+        release_probe()
+    expect(app.locator('.xb-progress')).to_contain_text('5/5 · 成功 2 · 失败 2 · 超时 1')
+    expect(table.get_by_text('HTTP 403 拒绝访问', exact=False)).to_be_visible()
+    expect(table.get_by_text('HTTP 404 未找到样本，请更换测速文件')).to_be_visible()
+    fastest = app.locator('.xb-best-node')
+    expect(fastest).to_have_text('93.184.216.22')
+    app.get_by_label('运营商', exact=True).select_option('电信')
+    expect(fastest).to_have_text('93.184.216.21')
+    app.get_by_role('button', name='选用到 Xbox CN1（assets1）').click()
+    expect(app.locator('.xb-best').get_by_role('button', name='待应用')).to_be_visible()
+    app.get_by_label('搜索位置或 IP').fill('北京')
+    expect(app.locator('.xb-best')).to_be_hidden()
+    app.get_by_role('button', name='测默认节点').click()
+    release_probe()
+    expect(table.get_by_text('可能是代理的 Fake-IP', exact=False)).to_be_visible()
+    expect(app.locator('.xb-best')).to_be_hidden()
+    page.close()
+
+
 def check_rpc_recovery(browser, theme):
     transient = browser.new_page()
     state = dict(initial, _status_failures=1)
@@ -1086,6 +1197,10 @@ def check_legacy_frame(browser):
 
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(channel=os.environ.get('PLAYWRIGHT_CHANNEL'), headless=True)
+    check_status_scope(browser, bootstrap)
+    print('PASS: status scopes log reads to active views and retains conflict notices between scans')
+    check_speed_results(browser, bootstrap)
+    print('PASS: failed probes, batch counts, in-place measurements and filtered recommendations')
     check_legacy_frame(browser)
     print('PASS: Lua compatibility frame loads all tabs without system JS and follows browser color changes')
     check_deployment(browser, bootstrap)
@@ -1103,6 +1218,8 @@ with sync_playwright() as playwright:
     check_nat_diagnostics(browser, bootstrap)
     print('PASS: NAT diagnostics distinguish shared IPv4 and LAN egress, and show selected-device mappings')
     check_backend_notice(browser, bootstrap)
+    check_fib_notice(browser, bootstrap)
+    print('PASS: IPv6 DNS startup and rollback errors explain FIB support and the system policy')
     check_listener_settings(browser, bootstrap)
     print('PASS: listener settings are reachable from the service error and retain a rejected draft')
     check_device_address_change(browser, bootstrap)
@@ -1142,6 +1259,9 @@ with sync_playwright() as playwright:
     smoke.locator('#tabmenu').get_by_role('link', name='测速', exact=True).click()
     app.locator('summary').filter(has_text='手动添加 IP').click()
     app.get_by_label('手动添加 IP', exact=True).fill('93.184.216.22, 198.18.0.1')
+    app.get_by_role('button', name='添加 IP', exact=True).click()
+    expect(app.get_by_text('可能是代理的 Fake-IP', exact=False)).to_be_visible()
+    app.get_by_label('手动添加 IP', exact=True).fill('93.184.216.22, 192.168.1.5')
     app.get_by_role('button', name='添加 IP', exact=True).click()
     expect(app.get_by_text('请检查列表，所有节点都必须是有效的公网 CDN IP。')).to_be_visible()
     expect(app.get_by_role('checkbox', name='选择 93.184.216.22')).to_have_count(0)
@@ -1335,7 +1455,7 @@ with sync_playwright() as playwright:
     expect(stop_service).to_be_disabled()
     assert len(waiting_probes) == 1
     waiting_probes.pop().fallback()
-    expect(app.get_by_text('已停止 · 1/2', exact=True)).to_be_visible()
+    expect(app.get_by_text('已停止 · 1/2 · 成功 1 · 失败 0 · 超时 0', exact=True)).to_be_visible()
     assert not waiting_probes and len(coordination_state['_probes']) == 1
     expect(begin).to_be_disabled()
     assert len(waiting_config) == 1

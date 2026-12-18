@@ -117,7 +117,11 @@ assert result["error"] == sys.argv[1], result
 }
 
 assert_rpc_error '' validate_addresses '{"kind":"nodes","addresses":"93.184.216.20\n2606:4700::1111\n192.0.0.9\n2001:1::3"}'
-for node in 192.0.0.8 192.0.2.1 198.18.0.1 203.0.113.1 100.64.0.1 8.8.8.08 2001:db8::1 3fff::1 2001:2::1 2002::1 2001::::1 2606:1::2::3; do
+for node in 198.18.0.1 198.19.255.254; do
+	assert_rpc_error fake_ip validate_addresses "{\"kind\":\"nodes\",\"addresses\":\"93.184.216.20\n$node\"}"
+	assert_rpc_error fake_ip probe "{\"group\":\"main\",\"ip\":\"$node\"}"
+done
+for node in 192.0.0.8 192.0.2.1 198.18.0.999 203.0.113.1 100.64.0.1 8.8.8.08 2001:db8::1 3fff::1 2001:2::1 2002::1 2001::::1 2606:1::2::3; do
 	assert_rpc_error cdn validate_addresses "{\"kind\":\"nodes\",\"addresses\":\"$node\"}"
 	assert_rpc_error cdn probe "{\"group\":\"main\",\"ip\":\"$node\"}"
 done
@@ -243,8 +247,10 @@ max=
 pinned=
 timeout=
 fail=
+agent=unset
 while [ "$1" != -o ]; do
 	case "$1" in
+		-A) agent=$2; shift ;;
 		--range) range=$2; shift ;;
 		--max-filesize) max=$2; shift ;;
 		--resolve) pinned=$2; shift ;;
@@ -255,6 +261,11 @@ while [ "$1" != -o ]; do
 done
 case "$3" in
 	-w)
+		case "$5" in
+			http://*.xboxlive.cn/*) [ -z "$agent" ] || exit 1 ;;
+			http://*.nintendo.net/*) [ "$agent" = 'XboxDownload/Nintendo NX' ] || exit 1 ;;
+			*) [ "$agent" = XboxDownload ] || exit 1 ;;
+		esac
 		printf '%s %s\n' "$range" "$max" > /tmp/probe-limit
 		if [ -e /tmp/cdn-host-probes ]; then
 			[ "$fail" = 1 ] || exit 1
@@ -283,13 +294,13 @@ case "$3" in
 esac
 EOF
 chmod +x "$root/usr/bin/curl"
-assert_rpc_error cdn probe '{"group":"main"}'
+assert_rpc_error fake_ip probe '{"group":"main"}'
 [ "$(cat "$root/tmp/probe-limit")" = '0-52428799 52428800' ]
-assert_rpc_error cdn probe '{"group":"main","sample":1,"max_bytes":0}'
+assert_rpc_error fake_ip probe '{"group":"main","sample":1,"max_bytes":0}'
 [ "$(cat "$root/tmp/probe-limit")" = '0-1048575 1048576' ]
 printf '%s\n' '{"group":"main","sample":1,"max_bytes":951424}' | rpc probe | python3 -c '
 import json, sys
-assert json.load(sys.stdin) == {"error": "cdn", "bytes": "1024"}
+assert json.load(sys.stdin) == {"error": "fake_ip", "bytes": "1024"}
 '
 [ "$(cat "$root/tmp/probe-limit")" = '0-951423 951424' ]
 assert_rpc_error invalid probe '{"group":"main","max_bytes":-1}'
@@ -310,6 +321,13 @@ dlassets2.xboxlive.cn:80:93.184.216.20 3 0-599999 600000" ]
 rm "$root/tmp/cdn-host-probes"
 echo 'PASS: each CN group probes only its selected host on the specified IP'
 touch "$root/tmp/connect-metrics"
+for group in global ps ns ea; do
+	printf '{"group":"%s","sample":1}\n' "$group" | rpc probe | python3 -c '
+import json, sys
+assert json.load(sys.stdin)["code"] == "206"
+'
+done
+echo 'PASS: only domestic Xbox probes suppress the curl User-Agent'
 sample_url='http://dl.delivery.mp.microsoft.com/sample?token=fixture'
 printf '%s\n%s\n' "$(date +%s)" "$sample_url" > "$root/tmp/run/xboxdownload_openwrt/app-sample-v2"
 printf '%s\n' '{"group":"app","sample":1}' | rpc probe | python3 -c '

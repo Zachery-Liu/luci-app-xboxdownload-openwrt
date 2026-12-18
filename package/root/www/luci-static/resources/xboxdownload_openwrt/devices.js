@@ -319,7 +319,7 @@ function nodePlaceholder(key) {
 return baseclass.extend({
 	logRows,
 	nodePlaceholder,
-	render: async function(initial, validateAddresses, nodeLabels, deviceNameHelp) {
+	render: async function(initial, validateAddresses, nodeLabels, deviceNameHelp, getForwardLog) {
 		const secondaryKeys = ['main2_ip', 'legacy2_ip'];
 		const routeKeys = ['filter_aaaa', 'upstream', ...Object.keys(nodeLabels).filter(key => !secondaryKeys.includes(key)), ...secondaryKeys];
 		let entries = selectedDevices(initial, routeKeys);
@@ -607,6 +607,7 @@ return baseclass.extend({
 				status.textContent = discoveryError;
 			}
 
+			let redirects = new Map();
 			function updateNote() {
 				const ip = address.value.trim(), device = discovered.get(ip);
 				const reports = [];
@@ -624,7 +625,7 @@ return baseclass.extend({
 					if (currentMode === 'block' && state.ipv6_block_active)
 						reports.push('公网 IPv6 限制已启用');
 					if (state.http_running && state.log_mode !== 'off') {
-						const hit = latestRedirects(state.log).get(ip);
+						const hit = redirects.get(ip);
 						if (hit) reports.push('最近 302 ' + hit);
 					}
 				}
@@ -727,6 +728,12 @@ return baseclass.extend({
 			dialog.setAttribute('aria-label', title);
 			drawChoices();
 			updateNote();
+			if (editing && state.http_running && state.log_mode !== 'off') {
+				getForwardLog().then(log => {
+					redirects = latestRedirects(log);
+					updateNote();
+				}).catch(() => {});
+			}
 			if (!started) loadChoices();
 			else if (pendingDiscovery) pendingDiscovery.then(() => { drawChoices(); updateNote(); });
 		}

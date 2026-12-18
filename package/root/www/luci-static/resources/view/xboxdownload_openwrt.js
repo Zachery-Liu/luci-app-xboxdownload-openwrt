@@ -10,7 +10,9 @@
 'require xboxdownload_openwrt.about as aboutPage';
 'require xboxdownload_openwrt.backup as backupPanel';
 
-const getStatus = rpc.declare({ object: 'xboxdownload_openwrt', method: 'status', reject: true });
+const getStatus = rpc.declare({
+	object: 'xboxdownload_openwrt', method: 'status', params: ['logs', 'check_conflict'], reject: true
+});
 const configure = rpc.declare({
 	object: 'xboxdownload_openwrt', method: 'configure',
 	params: ['client', 'main_ip', 'legacy_ip', 'enabled', 'extra', 'background'], reject: true
@@ -44,6 +46,8 @@ const dnsPauseNotices = {
 function dnsPaused(state) {
 	return state.enabled && !state.running && Object.hasOwn(dnsPauseNotices, state.upstream_state);
 }
+
+const fibNotice = 'IPv6 DNS 接管规则校验失败。请检查固件是否已安装 kmod-nft-fib，或在「设备」页将「保留 IPv6，接管 DNS」改为「使用系统设置」。';
 const errors = {
 	client: '请输入 1–8 个局域网设备 IPv4 地址，并确保它们和路由器地址不同。',
 	client_subnet: '设备 IPv4 必须是路由器 LAN 子网内可用的主机地址。',
@@ -65,6 +69,7 @@ const errors = {
 	paused_devices: '暂停的设备必须在已选设备列表中。请刷新后重新核对。',
 	lan: '路由器的 lan 接口没有可用的 IPv4 地址。',
 	lan_ipv6: 'LAN 暂无可用的 IPv6 链路本地地址，已恢复原设置。',
+	nft_fib: '已恢复原设置。' + fibNotice,
 	dns_upstream: '无法验证普通域名的 DNS 转发，已恢复原设置。',
 	dns_profile: '独立 DNS 探测失败，已恢复原设置。请查看「插件日志」。',
 	deployment: '请选择有效的部署模式。',
@@ -89,6 +94,7 @@ const errors = {
 	busy: '配置正在更新，请稍后再试。'
 };
 const serviceErrors = {
+	nft_fib: fibNotice,
 	'LAN IPv4 unavailable': 'LAN 暂无 IPv4 地址。',
 	'Invalid settings: lan_subnet': errors.lan_subnet,
 	'Invalid settings: deployment': errors.deployment,
@@ -230,7 +236,7 @@ return view.extend({
 		}
 		for (let attempt = 0; attempt < 3; attempt++) {
 			try {
-				const status = await getStatus();
+				const status = await getStatus('none', 1);
 				if (typeof status?.enabled === 'boolean') return status;
 			} catch (error) { /* rpcd may still be registering the plugin. */ }
 			if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 1000));
@@ -418,7 +424,8 @@ return view.extend({
 
 		const devices = await devicePicker.render(initial, validateAddresses, nodeLabels, () =>
 			helpTooltip('如何查看 Xbox 设备名称',
-				'按手柄上的 Xbox 键，依次打开「档案和系统 → 设置 → 系统 → 主机信息 → 名称」。默认名称为 XBOX，改过名则以主机显示为准。'));
+				'按手柄上的 Xbox 键，依次打开「档案和系统 → 设置 → 系统 → 主机信息 → 名称」。默认名称为 XBOX，改过名则以主机显示为准。'),
+			() => getStatus('forward', 0).then(data => data.log));
 		const status = E('strong', { class: 'xb-state', role: 'status' });
 		const serviceError = E('p', { class: 'xb-error', role: 'status' });
 		const viewServiceLog = E('a', { href: L.url(...viewPath.split('/'), 'logs') }, ['查看插件日志']);
@@ -481,6 +488,26 @@ return view.extend({
 		let pending = session.getLocalData(pendingKey);
 		let updating = false;
 		let shown;
+		let lastConflictCheck = Date.now();
+		let refreshId = 0;
+
+		function visibleLogs() {
+			if (logForm.hidden) return 'none';
+			const tab = logForm.querySelector('[data-tab-active="true"]')?.dataset.tab;
+			return tab === 'service-events' ? 'service' : tab === 'recent-logs' ? 'forward' : 'none';
+		}
+
+		async function refreshStatus() {
+			if (updating || document.hidden) return;
+			const id = ++refreshId;
+			const snapshot = state;
+			const check = Date.now() - lastConflictCheck >= 60000;
+			const data = await getStatus(visibleLogs(), Number(check));
+			if (updating || id !== refreshId || state !== snapshot) return;
+			if (check) lastConflictCheck = Date.now();
+			else if (data.running && state.running) data.dns_nat_conflict = state.dns_nat_conflict;
+			update(data);
+		}
 
 		function updateServiceLog(data) {
 			const events = data.service_log?.split('\n').slice(-serviceLogLimit).join('\n') || '暂无运行事件。';
@@ -561,6 +588,9 @@ return view.extend({
 		}
 
 		function update(data) {
+			// Partial status replies omit inactive logs. An explicit empty string clears the view.
+			data.log ??= state.log;
+			data.service_log ??= state.service_log;
 			state = data;
 			devices.update(data);
 			const addresses = (data.lan_ipv6_dns || '').split(/\s+/).filter(Boolean);
@@ -669,10 +699,11 @@ return view.extend({
 						'missing_uhttpd', 'missing_nginx', 'nginx_config', 'nginx HTTP rewrite module unavailable',
 						'nginx could not start', 'nginx version not recognized'].includes(response.error)) openSettings('ports');
 					if (response.error === 'rollback' || response.error === 'rollback_rules')
-						await getStatus().then(update, () => {});
+						await getStatus(visibleLogs(), 1).then(update, () => {});
 					return false;
 				}
-				const saved = await getStatus();
+				const saved = await getStatus(visibleLogs(), 1);
+				lastConflictCheck = Date.now();
 				if (typeof saved?.enabled !== 'boolean' || (enabled != null && saved.enabled !== Boolean(enabled)) ||
 					Object.entries(patch).some(([key, value]) => !sameSetting(key, value, saved[key])))
 					throw new Error('Could not verify applied settings');
@@ -787,7 +818,9 @@ return view.extend({
 			try {
 				const response = await clearLogs();
 				if (response?.error !== '') throw new Error('Log reset was not confirmed');
-				update(await getStatus());
+				const data = await getStatus('forward', 0);
+				data.dns_nat_conflict = state.dns_nat_conflict;
+				update(data);
 			} catch (error) {
 				notify('重置日志显示失败。');
 			} finally {
@@ -837,7 +870,7 @@ return view.extend({
 		});
 		const portsPane = settingsForm.querySelector('[data-tab-title][data-tab="ports"]');
 		function refreshVisibleDevices() {
-			if (updating) return;
+			if (updating || document.hidden) return;
 			const showingDevices = !service.hidden && devices.selected().length;
 			const showingPorts = !settingsForm.hidden && portsPane?.dataset.tabActive === 'true';
 			if (showingDevices || showingPorts) return devices.refresh();
@@ -918,12 +951,19 @@ return view.extend({
 		if (pending && L.hasViewPermission() !== false) this.restoreSettings();
 		updateDeviceOverview();
 		update(initial);
+		let logFrame;
+		logForm.addEventListener('cbi-tab-active', function() {
+			// LuCI signals the new pane before deactivating its previous sibling.
+			cancelAnimationFrame(logFrame);
+			logFrame = requestAnimationFrame(() => {
+				if (visibleLogs() !== 'none') refreshStatus().catch(() => {});
+			});
+		}, true);
+		document.addEventListener('visibilitychange', () => {
+			if (!document.hidden && app.isConnected) refreshStatus().catch(() => {});
+		});
 		showCurrentPage();
-		poll.add(function() {
-			const snapshot = state;
-			if (!updating)
-				return getStatus().then(function(data) { if (!updating && state === snapshot) update(data); });
-		}, 10);
+		poll.add(refreshStatus, 10);
 		poll.add(refreshVisibleDevices, 30);
 		return app;
 	}

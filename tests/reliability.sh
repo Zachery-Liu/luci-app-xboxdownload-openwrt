@@ -395,6 +395,16 @@ import json, sys
 status = json.load(sys.stdin)
 assert status.get("dns_nat_conflict") == {"chain": "inet test_dns_redirect / dns_entry", "priority": -130, "plugin_priority": -110}, status
 '
+for logs in none forward service; do
+	printf '{"logs":"%s","check_conflict":0}\n' "$logs" | chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call status | python3 -c '
+import json, sys
+status = json.load(sys.stdin)
+assert status["running"] and "dns_nat_conflict" not in status, status
+assert ("log" in status) == (sys.argv[1] == "forward"), status
+assert ("service_log" in status) == (sys.argv[1] == "service"), status
+' "$logs"
+done
+echo 'PASS: lightweight status omits conflict checks and reads only the requested log'
 chroot "$root" uci set xboxdownload_openwrt.main.dns_nat_priority=-135
 chroot "$root" uci commit xboxdownload_openwrt
 run_init reload
@@ -660,6 +670,8 @@ case "$(uci -q get xboxdownload_openwrt.main.main_ip)" in
 		printf 'stale-ready\n' > "$RUNDIR/ready"
 		if [ -e /tmp/slow-configure ]; then
 			(sleep 11; printf '%s\n' "$HTTP_HEALTH_ERROR" > "$RUNDIR/error") </dev/null >/dev/null 2>&1 &
+		elif [ -s /tmp/nft-error ]; then
+			cp /tmp/nft-error "$RUNDIR/error"
 		else
 			printf '%s\n' "$HTTP_HEALTH_ERROR" > "$RUNDIR/error"
 		fi
@@ -704,6 +716,19 @@ assert_old_configuration_ready() {
 
 [ "$(configure 1)" = http_redirect ]
 assert_old_configuration_ready
+cat > "$root/tmp/nft-error" <<'EOF'
+Invalid nftables rules (rules.nft)
+rules.nft:48:19-38: Error: Could not process rule: No such file or directory
+meta nfproto ipv6 fib daddr . iif type local ct zone set 53953
+                  ^^^^^^^^^^^^^^^^^^^^
+EOF
+[ "$(configure 1)" = nft_fib ]
+assert_old_configuration_ready
+sed -i 's/^                  \^/                                            ^/' "$root/tmp/nft-error"
+[ "$(configure 1)" = start ]
+assert_old_configuration_ready
+rm "$root/tmp/nft-error"
+echo 'PASS: only errors pointing at the FIB expression trigger the IPv6 DNS hint after rollback'
 [ "$(chroot "$root" uci get xboxdownload_openwrt.main.main_ip)" = 93.184.216.30 ]
 touch "$root/tmp/stop-fails"
 [ "$(configure 0)" = stop ]

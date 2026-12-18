@@ -173,9 +173,35 @@ add_dns_nat_conflict() {
 	json_close_object
 }
 
+service_error() {
+	local detail
+	detail=$(cat "$RUNDIR/error" 2>/dev/null) || return 0
+	case "$detail" in
+		'Invalid nftables rules (rules.nft)'*'fib daddr . iif type local'*)
+			# Other expressions on the same rule can fail with ENOENT too.
+			if printf '%s\n' "$detail" | awk '
+				/No such file or directory/ { rule = NR + 1; next }
+				NR == rule { column = index($0, "fib daddr . iif type local"); next }
+				NR == rule + 1 && column && index($0, "^") == column { found = 1; exit }
+				END { exit !found }
+			'; then
+				printf nft_fib
+				return
+			fi ;;
+	esac
+	printf '%s' "$detail"
+}
+
 status() {
 	local key value routes wan6_state lan_ipv6_dns= advertised_dns= ipv6_block_active=0 ipv6_dns_active=0 instance
-	local saved_router previous_router nginx_binary
+	local saved_router previous_router nginx_binary logs='' check_conflict='' request
+	# Older LuCI clients and command-line callers expect the full reply.
+	if [ ! -t 0 ]; then
+		request=$(cat)
+		if [ -n "$request" ] && json_load "$request"; then
+			json_get_vars logs check_conflict
+		fi
+	fi
 	load_settings
 	lan_ip=
 	lan_dev=
@@ -241,12 +267,12 @@ status() {
 		eval "value=\${$key}"
 		json_add_string "$key" "$value"
 	done
-	json_add_string error "$(cat "$RUNDIR/error" 2>/dev/null)"
-	json_add_string log "$(read_logs)"
-	json_add_string service_log "$(read_service_log)"
+	json_add_string error "$(service_error)"
+	case "$logs" in ''|forward) json_add_string log "$(read_logs)" ;; esac
+	case "$logs" in ''|service) json_add_string service_log "$(read_service_log)" ;; esac
 	add_runtime_stats "$service" "$instance"
 	add_runtime_listeners "$service"
-	if [ "$running" = 1 ] && [ -n "$lan_dev" ]; then add_dns_nat_conflict; fi
+	if [ "$check_conflict" != 0 ] && [ "$running" = 1 ] && [ -n "$lan_dev" ]; then add_dns_nat_conflict; fi
 	json_dump
 }
 
@@ -358,7 +384,7 @@ configure_settings() {
 	if [ "$enabled" = 1 ] && ! all_devices_paused; then
 		diagnostic_run=$(cat "$RUNDIR/diagnostic-current" 2>/dev/null)
 		[ "$diagnostic_run" != "$previous_run" ] || diagnostic_run=
-		detail=$(cat "$RUNDIR/error" 2>/dev/null)
+		detail=$(service_error)
 		if [ -n "$diagnostic_run" ] && [ -z "$detail" ]; then
 			log_failed_start "$diagnostic_run" 'Service did not become ready while applying the configuration'
 		fi
@@ -367,6 +393,7 @@ configure_settings() {
 			'Could not verify device DNS profiles') apply_error=dns_profile ;;
 			'Could not reserve LAN addresses') apply_error=alias_busy ;;
 			'LAN IPv6 unavailable') apply_error=lan_ipv6 ;;
+			nft_fib) apply_error=nft_fib ;;
 			"$HTTP_HEALTH_ERROR") apply_error=http_redirect ;;
 			'Invalid settings: nginx_path') apply_error=nginx_path ;;
 			'Missing HTTP backend: '*) apply_error="missing_$http_backend" ;;
@@ -480,16 +507,35 @@ validate_backup() (
 	result "$validation"
 )
 
+# Only classify addresses already rejected by the public CDN address checks.
+reject_nodes() {
+	local addresses="$1" address
+	shift
+	while IFS= read -r address; do
+		case "$address" in
+			198.18.*|198.19.*)
+				if ipv4 "$address"; then
+					result fake_ip "$@"
+					return
+				fi ;;
+		esac
+	done <<-EOF
+		$addresses
+	EOF
+	result cdn "$@"
+}
+
 validate_addresses() {
 	local kind addresses validation type
 	json_get_type type addresses && [ "$type" = string ] || { result invalid; return; }
 	json_get_vars kind addresses
 	case "$kind" in
 		nodes)
-			if [ -n "$addresses" ] && [ "${#addresses}" -le 1024 ] && address_check nodes "$addresses"; then
+			[ -n "$addresses" ] && [ "${#addresses}" -le 1024 ] || { result cdn; return; }
+			if address_check nodes "$addresses"; then
 				result ''
 			else
-				result cdn
+				reject_nodes "$addresses"
 			fi
 			;;
 		client)
@@ -642,7 +688,7 @@ probe() {
 			*) result invalid; return ;;
 		esac
 	fi
-	[ -z "$ip" ] || node_ip "$ip" || { result cdn 0; return; }
+	[ -z "$ip" ] || node_ip "$ip" || { reject_nodes "$ip" 0; return; }
 	case "${group%2}:$family" in main:6|legacy:6) result cdn_family 0; return ;; esac
 	node_family_supported "${group}_ip" "$ip" || { result cdn_family 0; return; }
 	mkdir -p "$RUNDIR" || { result busy; return; }
@@ -697,7 +743,13 @@ probe() {
 	family_flag=-4
 	case "$ip:$family" in *:*:*) family_flag=-6 ;; :6) family_flag=-6 ;; esac
 	set --
-	case "${group%2}" in main|legacy) set -- --fail ;; esac
+	case "${group%2}" in
+		main|legacy)
+			# assets1 can reject XboxDownload with HTTP 403. Empty -A suppresses curl's own User-Agent too.
+			user_agent=''
+			set -- --fail
+			;;
+	esac
 	if [ -n "$ip" ]; then
 		address=$ip
 		[ "$family_flag" = -4 ] || address="[$address]"
@@ -712,7 +764,7 @@ probe() {
 	IFS='|' read -r code remote connect bytes speed namelookup <<-EOF
 		$metrics
 	EOF
-	[ -z "$remote" ] || node_ip "$remote" || { result cdn "$bytes"; return; }
+	[ -z "$remote" ] || node_ip "$remote" || { reject_nodes "$remote" "$bytes"; return; }
 	ping_ip=${ip:-$remote}
 	ttl=
 	rtt=
@@ -736,7 +788,7 @@ probe() {
 }
 
 case "$1:$2" in
-	list:) echo '{"status":{},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"dns_trace_start":{"address":""},"dns_trace_status":{"job":""},"nat_diagnostics":{"address":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
+	list:) echo '{"status":{"logs":"","check_conflict":1},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"dns_trace_start":{"address":""},"dns_trace_status":{"job":""},"nat_diagnostics":{"address":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
 	call:status) status ;;
 	call:clear_logs) clear_logs ;;
 	call:update_check|call:update_status) exec "$DATA/update" "${2#update_}" ;;

@@ -77,9 +77,11 @@ def static_samples(source):
         if len(hosts) != len(names) or not paths:
             raise ValueError(f"Cannot identify sample URLs for {match.group(1)}")
         for name, host in zip(names, hosts):
+            agent = "XboxDownload/Nintendo NX" if name == "ns" else "XboxDownload"
+            if host.endswith(".xboxlive.cn"):
+                agent = ""  # Match rpcd's explicit empty curl -A for domestic Xbox probes.
             for j, path in enumerate(paths, 1):
-                samples.append((f"{name}-{j}", f"http://{host}{path}",
-                                "XboxDownload/Nintendo NX" if name == "ns" else "XboxDownload"))
+                samples.append((f"{name}-{j}", f"http://{host}{path}", agent))
     return samples
 
 
