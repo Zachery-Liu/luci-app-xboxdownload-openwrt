@@ -4,23 +4,15 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-    paths:
+    paths: &build_paths
       - 'package/**'
+      - '!package/root/usr/share/xboxdownload_openwrt/domains'
+      - '!package/root/usr/share/xboxdownload_openwrt/cdn-hosts'
       - 'install.sh'
-      - 'tests/**'
       - 'docs/assets/logo.svg'
-      - '.github/workflows/**'
-      - '.shellcheckrc'
-      - '.github/dependabot.yml'
+      - '.github/workflows/build-apk.yml'
   pull_request:
-    paths:
-      - 'package/**'
-      - 'install.sh'
-      - 'tests/**'
-      - 'docs/assets/logo.svg'
-      - '.github/workflows/**'
-      - '.shellcheckrc'
-      - '.github/dependabot.yml'
+    paths: *build_paths
   schedule:
     - cron: '17 1 * * 1'
   workflow_dispatch:
@@ -38,37 +30,11 @@ env:
   IMAGEBUILDER_SHA256: a792e29bd2233cda67a0823030bfb53c0b61fbb3836b2063e88adf89730d563b
 
 jobs:
+  # Branch pushes and PRs have their own independent checks. Keep the
+  # in-workflow dependency for release tags and for explicit full builds.
   lint:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install ShellCheck
-        run: |
-          archive="$RUNNER_TEMP/shellcheck.tar.xz"
-          curl --fail --silent --show-error --location --retry 3 \
-            --output "$archive" https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
-          printf '%s  %s\n' 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198 "$archive" | sha256sum --check
-          tar -xJf "$archive" -C "$RUNNER_TEMP" shellcheck-v0.11.0/shellcheck
-          "$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" --version
-          echo "$RUNNER_TEMP/shellcheck-v0.11.0" >> "$GITHUB_PATH"
-      - name: Check OpenWrt shell scripts
-        run: python3 tests/check-shell.py
-      - name: Verify optional HTTP backend installation
-        run: sh tests/install-backends.sh
-      - name: Install and run actionlint
-        shell: bash
-        run: |
-          archive="$RUNNER_TEMP/actionlint.tar.gz"
-          curl --fail --silent --show-error --location --retry 3 \
-            --output "$archive" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
-          printf '%s  %s\n' 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 "$archive" | sha256sum --check
-          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
-          "$RUNNER_TEMP/actionlint" -shellcheck="" -pyflakes=""
-      - name: Validate upstream sample discovery
-        run: python3 tests/check-upstreams.py validate
+    if: github.ref_type == 'tag' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/checks.yml
 
   build:
     runs-on: ubuntu-24.04

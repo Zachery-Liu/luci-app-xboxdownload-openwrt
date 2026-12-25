@@ -1,0 +1,60 @@
+name: Check OpenWrt sources
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: &check_paths
+      - 'package/**'
+      - '!package/root/usr/share/xboxdownload_openwrt/domains'
+      - '!package/root/usr/share/xboxdownload_openwrt/cdn-hosts'
+      - 'install.sh'
+      - 'tests/**'
+      - '!tests/preview-rules.py'
+      - '!tests/test-preview-rules.py'
+      - '.github/workflows/**'
+      - '.shellcheckrc'
+      - '.github/dependabot.yml'
+  pull_request:
+    paths: *check_paths
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install ShellCheck
+        run: |
+          archive="$RUNNER_TEMP/shellcheck.tar.xz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$archive" https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
+          printf '%s  %s\n' 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198 "$archive" | sha256sum --check
+          tar -xJf "$archive" -C "$RUNNER_TEMP" shellcheck-v0.11.0/shellcheck
+          "$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" --version
+          echo "$RUNNER_TEMP/shellcheck-v0.11.0" >> "$GITHUB_PATH"
+      - name: Check OpenWrt shell scripts
+        run: python3 tests/check-shell.py
+      - name: Verify optional HTTP backend installation
+        run: sh tests/install-backends.sh
+      - name: Install and run actionlint
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$archive" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          printf '%s  %s\n' 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -shellcheck="" -pyflakes=""
+      - name: Validate upstream sample discovery
+        run: python3 tests/check-upstreams.py validate
+      - name: Check Python syntax
+        run: python3 -m compileall -q tests package
+      - name: Validate bundled rule tables
+        run: python3 -I tests/test-preview-rules.py

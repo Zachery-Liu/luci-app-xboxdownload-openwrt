@@ -5,7 +5,7 @@ on:
     - cron: '0 19 * * *' # 03:00 China Standard Time
   push:
     branches: [main]
-    paths:
+    paths: &rule_paths
       - '.github/workflows/rule-preview.yml'
       - 'tests/preview-rules.py'
       - 'tests/test-preview-rules.py'
@@ -13,6 +13,8 @@ on:
       - 'package/root/usr/share/xboxdownload_openwrt/domains'
       - 'package/root/usr/share/xboxdownload_openwrt/cdn-hosts'
       - 'package/root/usr/libexec/rpcd/xboxdownload_openwrt'
+  pull_request:
+    paths: *rule_paths
 
 permissions:
   contents: read
