@@ -15,6 +15,32 @@ example = r'''$HTTP["host"] =~ "^(assets1|d1)\.xboxlive\.com$" {
 }'''
 
 
+class BundledRulesTests(unittest.TestCase):
+    def test_tables(self):
+        targets = set()
+        sources = set()
+        for line in (preview['DATA'] / 'domains').read_text().splitlines():
+            source, target = map(preview['domain'], line.split())
+            self.assertNotIn(source, sources)
+            sources.add(source)
+            targets.add(target)
+        self.assertTrue(sources)
+        self.assertFalse(sources & targets, 'Unexpected redirect chain')
+
+        keys = set()
+        hosts = set()
+        for line in (preview['DATA'] / 'cdn-hosts').read_text().splitlines():
+            key, values = line.split()
+            self.assertNotIn(key, keys)
+            keys.add(key)
+            for host in values.split(','):
+                self.assertNotIn(host, hosts)
+                hosts.add(preview['domain'](host))
+        self.assertEqual(keys, {'main_ip', 'main2_ip', 'legacy_ip', 'legacy2_ip',
+                                'app_ip', 'ps_ip', 'ns_ip', 'ea_ip', 'battle_ip'})
+        self.assertFalse(targets - hosts, 'Redirect target missing from cdn-hosts')
+
+
 class ParserTests(unittest.TestCase):
     def test_group(self):
         self.assertEqual(redirects(example), {
