@@ -718,11 +718,12 @@ def check_ipk_about(browser, theme):
     expect(download).to_have_attribute('href', downloads)
     note = about.get_by_text('本机固件使用 opkg 包管理器。建议优先使用新版 OpenWrt。', exact=True)
     expect(note).to_be_visible()
+    check = page.get_by_role('button', name='检查更新', exact=True)
+    actions = about.locator('.xb-update-actions').filter(has=check)
     for width in (320, 1024):
         page.set_viewport_size({'width': width, 'height': 800})
-        assert note.bounding_box()['x'] == about.locator('.xb-update-actions').bounding_box()['x']
+        assert note.bounding_box()['x'] == actions.bounding_box()['x']
         assert note.bounding_box()['x'] == about.locator('.xb-update-versions').bounding_box()['x']
-    check = about.get_by_role('button', name='检查更新')
     check.click()
     expect(about.get_by_text('发现可安装的更新。')).to_be_visible()
     expect(download).to_have_attribute('href', downloads + '/download/v1.2.1/luci-app-xboxdownload-openwrt_1.2.1-r0_all.ipk')
