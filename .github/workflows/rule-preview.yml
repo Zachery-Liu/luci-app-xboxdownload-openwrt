@@ -1,0 +1,59 @@
+name: Preview upstream rules
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 19 * * *' # 03:00 China Standard Time
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/rule-preview.yml'
+      - 'tests/preview-rules.py'
+      - 'tests/test-preview-rules.py'
+      - 'tests/check-upstreams.py'
+      - 'package/root/usr/share/xboxdownload_openwrt/domains'
+      - 'package/root/usr/share/xboxdownload_openwrt/cdn-hosts'
+      - 'package/root/usr/libexec/rpcd/xboxdownload_openwrt'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rule-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test extraction safeguards
+        run: python3 -I tests/test-preview-rules.py
+      - name: Fetch upstream as data only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: skydevil88/XboxDownload
+          ref: master
+          path: upstream
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /XboxDownload/Resources/Languages/zh-Hans.axaml
+            /README_OpenWrt.md
+            /README_OpenWrt2.md
+            /XboxDownload/Services/DnsMappingGenerator.cs
+            /XboxDownload/Services/TcpConnectionListener.cs
+            /XboxDownload/Models/SpeedTest/SpeedTestDataBuilder.cs
+      - name: Extract candidates and compare with the plugin
+        run: |
+          python3 -I tests/preview-rules.py upstream output/rule-preview
+          python3 -I tests/test-preview-rules.py --verify output/rule-preview
+          cat output/rule-preview/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rule-preview
+          path: output/rule-preview/
+          if-no-files-found: error
+          retention-days: 14
