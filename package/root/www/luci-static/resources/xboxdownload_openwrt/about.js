@@ -138,6 +138,47 @@ async function renderLog() {
 	return { panel, textarea };
 }
 
+const ruleStatus = rpc.declare({ object, method: 'rules_status', reject: true });
+const ruleApply = rpc.declare({ object, method: 'rules_apply', params: ['action'], reject: true });
+
+function rulePanel(writable) {
+	const info = E('p');
+	const controls = E('div', { class: 'xb-row xb-update-actions' });
+	const actions = { sync: '更新规则', rollback: '回退上一版', builtin: '恢复内置规则', on: '开启每日订阅', off: '关闭每日订阅' };
+	const messages = ['就绪', '保存失败', '缺少验签工具，请先安装 openssl-util。', '请先启用系统 cron 服务。',
+		'下载失败，已保留原规则。', '签名或规则格式错误。', '应用失败，已恢复原规则。', '服务恢复失败，请检查系统日志。',
+		'远程版本较旧，已拒绝。', '配置或升级正在进行。'];
+	const version = value => Number(value) ? new Date(Number(value) * 1000).toLocaleString('zh-CN') : '内置';
+	async function refresh(action) {
+		for (const b of controls.children) b.disabled = true;
+		try {
+			const r = action ? await ruleApply(action) : await ruleStatus();
+			if (r.busy) {
+				info.textContent = '正在处理规则…';
+				window.setTimeout(() => refresh(), 1500);
+				return;
+			}
+			info.textContent = '当前规则 ' + version(r.version) + ' · 每日订阅' + (r.auto ? '已开启' : '已关闭') +
+				' · ' + (messages[r.code] || '未知状态');
+			controls.replaceChildren();
+			for (const key of ['sync', 'rollback', 'builtin', r.auto ? 'off' : 'on']) {
+				const b = button(actions[key], key === 'sync' ? 'action' : 'neutral');
+				b.disabled = !writable || (key === 'builtin' && !Number(r.version)) ||
+					(key === 'rollback' && !Number(r.previous) && !Number(r.version));
+				b.addEventListener('click', () => refresh(key));
+				controls.append(b);
+			}
+		} catch {
+			info.textContent = '查询失败，请刷新页面重试。';
+		}
+	}
+	refresh();
+	return E('section', { class: 'cbi-section' }, [
+		E('h3', {}, '下载规则'), info, controls,
+		E('p', { class: 'xb-update-note' }, '订阅每天按路由器时间 04:17 检查签名规则。切换版本时加速服务会短暂重启。要保留回退版本，请先关闭订阅。')
+	]);
+}
+
 return baseclass.extend({
 	render: async function(icon, installBlockReason) {
 		const writable = L.hasViewPermission() !== false;
@@ -194,7 +235,7 @@ return baseclass.extend({
 				E('div', { class: 'xb-row xb-update-actions' }, [check, install, download, switchToGitHub, reload, logToggle]),
 				istoreNote, ipkNote, message
 			]),
-			logs, releaseNotes
+			logs, releaseNotes, rulePanel(writable)
 		]);
 		let release, busy = false, tracking = false, timer, failures = 0;
 		let isIpk = false, istoreManaged = false;

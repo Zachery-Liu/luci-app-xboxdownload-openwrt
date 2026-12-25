@@ -1,0 +1,75 @@
+name: Publish signed rules
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-rules.yml'
+      - 'rules/**'
+      - 'package/root/usr/share/xboxdownload_openwrt/domains'
+      - 'package/root/usr/share/xboxdownload_openwrt/cdn-hosts'
+      - 'package/root/usr/libexec/rpcd/xboxdownload_openwrt'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-reviewed-rules
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'Zachery-Liu/luci-app-xboxdownload-openwrt'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prepare reviewed data and skip unchanged versions
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I tests/test-preview-rules.py
+          python3 -I rules/generate.py "$RUNNER_TEMP/new"
+          git fetch origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || exit 1
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git ls-remote origin refs/heads/rules-v1 > "$RUNNER_TEMP/previous"
+          if test -s "$RUNNER_TEMP/previous"; then
+            git fetch origin refs/heads/rules-v1
+            git worktree add --detach "$RUNNER_TEMP/channel" FETCH_HEAD
+            if tail -n +2 "$RUNNER_TEMP/channel/rules.txt" | cmp -s - "$RUNNER_TEMP/new/payload"; then
+              echo "Rules unchanged" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          else
+            git worktree add --detach --no-checkout "$RUNNER_TEMP/channel" HEAD
+            git -C "$RUNNER_TEMP/channel" switch --orphan rules-v1
+          fi
+          cd "$RUNNER_TEMP/channel"
+          echo "xbox-rules-v1 $(date +%s)" > rules.txt
+          cat "$RUNNER_TEMP/new/payload" >> rules.txt
+          cp "$RUNNER_TEMP/new/xbox-direct.txt" .
+          awk -v out="$RUNNER_TEMP/new" -f "$GITHUB_WORKSPACE/package/root/usr/share/xboxdownload_openwrt/rules.awk" rules.txt
+          sort -u "$RUNNER_TEMP/new/direct" | cmp - xbox-direct.txt
+          echo "publish=yes" >> "$GITHUB_OUTPUT"
+      - name: Sign and verify the rule file
+        if: steps.prepare.outputs.publish == 'yes'
+        env:
+          SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/channel"
+          test -n "$SIGNING_KEY"
+          printf '%s\n' "$SIGNING_KEY" | openssl dgst -sha256 -sign /dev/stdin -out rules.sig rules.txt
+          openssl dgst -sha256 -verify "$GITHUB_WORKSPACE/package/xboxdownload-openwrt-release.pem" -signature rules.sig rules.txt
+      - name: Publish to the data branch only
+        if: steps.prepare.outputs.publish == 'yes'
+        run: |
+          cd "$RUNNER_TEMP/channel"
+          git add rules.txt rules.sig xbox-direct.txt
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Publish rules from $GITHUB_SHA"
+          git -C "$GITHUB_WORKSPACE" push origin "$(git rev-parse HEAD):refs/heads/rules-v1"

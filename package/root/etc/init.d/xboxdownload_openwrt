@@ -11,7 +11,7 @@ prepare_https_origins() {
 	case "${deployment:-gateway}" in
 		shared)
 			# HTTP uses Host; a shared address has no per-domain 443 destination.
-			awk -v lan="$lan_ip" '{print $1, lan}' "$DATA/domains" > "$HTTPS_ORIGINS"
+			awk -v lan="$lan_ip" '{print $1, lan}' "$RULE_DATA/domains" > "$HTTPS_ORIGINS"
 			return ;;
 		aliases) alias_pool > "$RUNDIR/lan-pool" || return 1 ;;
 	esac
@@ -55,7 +55,7 @@ write_dns() {
 			printf 'local=/%s/\n' "$host"
 		fi
 		[ -z "$value" ] || printf 'host-record=%s,%s\n' "$host" "$value"
-	done < "$DATA/domains"
+	done < "$RULE_DATA/domains"
 	if [ "${mode:-redirect}" = redirect ]; then
 		write_redirect_dns "$port" "$HTTPS_ORIGINS" || return 1
 	fi
@@ -71,7 +71,14 @@ write_dns() {
 		case "$key" in
 			main2_ip) value=${main2_ip:-$main_ip} ;;
 			legacy2_ip) value=${legacy2_ip:-$legacy_ip} ;;
-			*) eval "value=\${$key}" ;;
+			main_ip) value=$main_ip ;;
+			legacy_ip) value=$legacy_ip ;;
+			app_ip) value=${app_ip:-} ;;
+			ps_ip) value=${ps_ip:-} ;;
+			ns_ip) value=${ns_ip:-} ;;
+			ea_ip) value=${ea_ip:-} ;;
+			battle_ip) value=$battle_ip ;;
+			*) return 1 ;;
 		esac
 		[ -n "$value" ] || continue
 		node_family_supported "$key" "$value" || continue
@@ -79,7 +86,7 @@ write_dns() {
 		if [ "$dns6" = 1 ] && ipv4 "$value"; then
 			printf 'local=/%s/\n' "$(printf '%s' "$addresses" | tr ',' '/')"
 		fi
-	done < "$DATA/cdn-hosts"
+	done < "$RULE_DATA/cdn-hosts"
 }
 
 write_device_dns() (
@@ -184,7 +191,7 @@ prepare_listener_configs() (
 		rm -f "$RUNDIR/notice.html" || return 1
 	fi
 	if [ "$backend" = nginx ]; then
-		if ! detail=$(prepare_nginx "$RUNDIR/nginx" "$nginx_binary" "$lan_ip" "$HTTP_PORT" "$DATA/domains" "$log_mode" "$log_path" "$notice_root" 2>&1); then
+		if ! detail=$(prepare_nginx "$RUNDIR/nginx" "$nginx_binary" "$lan_ip" "$HTTP_PORT" "$RULE_DATA/domains" "$log_mode" "$log_path" "$notice_root" 2>&1); then
 			case "$detail" in
 				'nginx HTTP rewrite module unavailable'|'nginx version not recognized'|'nginx could not start') report_error "$detail" ;;
 				*) diagnostic_log "$token" event "$detail"; report_error 'nginx configuration test failed' ;;

@@ -11,6 +11,7 @@ on:
       - '!package/root/usr/share/xboxdownload_openwrt/cdn-hosts'
       - 'install.sh'
       - 'tests/**'
+      - 'rules/**'
       - '!tests/preview-rules.py'
       - '!tests/test-preview-rules.py'
       - '.github/workflows/**'
@@ -58,3 +59,5 @@ jobs:
         run: python3 -m compileall -q tests package
       - name: Validate bundled rule tables
         run: python3 -I tests/test-preview-rules.py
+      - name: Verify signed rule updates and rollback
+        run: python3 -I tests/rule-subscription.py

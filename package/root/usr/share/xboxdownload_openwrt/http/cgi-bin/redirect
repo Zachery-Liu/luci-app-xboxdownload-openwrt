@@ -23,7 +23,8 @@ if [ "$host" = "$SERVER_ADDR" ] && [ -r "$notice" ]; then
 	[ "$REQUEST_METHOD" = HEAD ] || cat "$notice"
 	exit
 fi
-target=$(awk -v host="$host" '$1 == host { print $2; exit }' /usr/share/xboxdownload_openwrt/domains)
+. /usr/share/xboxdownload_openwrt/common.sh
+target=$(awk -v host="$host" '$1 == host { print $2; exit }' "$RULE_DATA/domains")
 if [ -z "$target" ]; then
 	printf 'Status: 404 Not Found\r\n\r\n'
 	exit
@@ -37,7 +38,6 @@ fi
 # The health request uses the router address as both its source and destination.
 if [ "$REMOTE_ADDR" != "$SERVER_ADDR" ] ||
 	[ "$REQUEST_URI" != '/__xboxdownload_openwrt_health?probe=302&path=%2F' ]; then
-	. /usr/share/xboxdownload_openwrt/common.sh
 	increment_stat http || logger -t xboxdownload_openwrt 'Could not record HTTP redirect'
 	if [ "$log_mode" != off ]; then
 		details="$host -> $target"

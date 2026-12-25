@@ -54,6 +54,10 @@ then
 	status=1
 fi
 history=/etc/xboxdownload_openwrt
+if grep -q ' # xboxdownload-rules$' /etc/crontabs/root 2>/dev/null; then
+	sed -i '/ # xboxdownload-rules$/d' /etc/crontabs/root && /etc/init.d/cron reload || status=1
+fi
+rm -rf "$history/rules"
 rm -f "$history/installed-at" "$history/checked-at"
 rmdir "$history" 2>/dev/null || true
 rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*

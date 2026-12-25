@@ -621,7 +621,7 @@ valid_app_url() {
 }
 
 get_app_url() {
-	local file="$RUNDIR/app-sample-v2" now stamp url document
+	local file="$RUNDIR/app-sample-v2" now stamp url document endpoint
 	now=$(date +%s)
 	if [ -r "$file" ]; then
 		{
@@ -634,9 +634,13 @@ get_app_url() {
 			return
 		fi
 	fi
+	endpoint='https://xbox.skydevil.xyz/Game/GetAppPackage?WuCategoryId=986a47b3-0085-4c0c-b3b3-3b806f969b00'
+	if [ -s "$RULE_DATA/samples" ]; then
+		endpoint="${endpoint%=*}=$(awk '$1=="app" {print $2}' "$RULE_DATA/samples")"
+	fi
 	document=$(curl -q -fsS --noproxy '*' --connect-timeout 3 --max-time 6 --max-filesize 131072 \
 		-A XboxDownload -H 'X-Organization: XboxDownload' -H 'X-Author: Devil' \
-		'https://xbox.skydevil.xyz/Game/GetAppPackage?WuCategoryId=986a47b3-0085-4c0c-b3b3-3b806f969b00') || return 1
+		"$endpoint") || return 1
 	url=$(printf '%s' "$document" | jsonfilter -e '@.data[0].url')
 	valid_app_url "$url" || return 1
 	(umask 077; printf '%s\n%s\n' "$now" "$url" > "$file")
@@ -733,6 +737,12 @@ probe() {
 			sample_id=${sample_id%% *}
 			;;
 	esac
+	if [ -z "$url" ] && [ -s "$RULE_DATA/samples" ]; then
+		sample_key=${group%2}
+		[ "$sample_key" != main ] || sample_key="main-${file:-default}"
+		path=$(awk -v key="$sample_key" '$1==key {print $2}' "$RULE_DATA/samples")
+		[ -n "$path" ] || { result invalid; return; }
+	fi
 	url=${url:-http://$host$path}
 	case "$timeout" in 3|5|10) ;; *) timeout=3 ;; esac
 	case "$sample" in 1|8|30|32|50) ;; *) sample=50 ;; esac
@@ -788,8 +798,16 @@ probe() {
 }
 
 case "$1:$2" in
-	list:) echo '{"status":{"logs":"","check_conflict":1},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"dns_trace_start":{"address":""},"dns_trace_status":{"job":""},"nat_diagnostics":{"address":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
+	list:) echo '{"status":{"logs":"","check_conflict":1},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"dns_trace_start":{"address":""},"dns_trace_status":{"job":""},"nat_diagnostics":{"address":""},"rules_status":{},"rules_apply":{"action":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
 	call:status) status ;;
+	call:rules_status) exec sh "$DATA/subscription.sh" status ;;
+	call:rules_apply)
+		action=
+		json_load "$(cat)" && json_get_var action action || { result invalid; exit; }
+		case "$action" in
+			sync|rollback|builtin|on|off) exec sh "$DATA/subscription.sh" start "$action" ;;
+			*) result invalid ;;
+		esac ;;
 	call:clear_logs) clear_logs ;;
 	call:update_check|call:update_status) exec "$DATA/update" "${2#update_}" ;;
 	call:update_start)

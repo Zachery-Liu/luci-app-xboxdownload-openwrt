@@ -85,6 +85,8 @@ def configure_reply(state, call, requests):
             data.pop('service_log', None)
         if args.get('check_conflict') == 0:
             data.pop('dns_nat_conflict', None)
+    elif method in ('rules_status', 'rules_apply'):
+        data = {'version': '0', 'previous': '0', 'auto': 0, 'busy': 0, 'code': 0}
     elif method == 'update_status':
         data = {'current': '1.2.0-r0', 'phase': 'idle', 'installed_at': 1700000000,
                 'checked_at': state.get('_checked_at'), 'package_format': state.get('_package_format', 'apk'),

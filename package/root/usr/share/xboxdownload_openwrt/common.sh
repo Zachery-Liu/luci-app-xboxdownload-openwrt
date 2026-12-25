@@ -35,6 +35,19 @@ LEGACY_IPV6_KEYS="ipv6_dns ipv6_block ipv6_block_ip ipv6_block_mac"
 EXTRA_KEYS="upstream probe_domain global_ip app_ip ps_ip ns_ip ea_ip battle_ip mode deployment alias_start filter_aaaa dns_port http_port http_backend nginx_path log_mode log_path ipv6_devices device_routes paused_devices main2_ip legacy2_ip"
 SETTINGS_KEYS="enabled client main_ip legacy_ip $EXTRA_KEYS"
 
+rule_selection() {
+	active=0 previous=0 high=0
+	if [ -s "$UPDATE_HISTORY/rules/selection" ]; then
+		read -r active previous high < "$UPDATE_HISTORY/rules/selection" || return 1
+		case "$active$previous$high" in *[!0-9]*) active=0 previous=0 high=0; return 1 ;; esac
+	fi
+}
+
+RULE_DATA=$DATA
+if rule_selection && [ "$active" != 0 ] && [ -s "$UPDATE_HISTORY/rules/v$active/domains" ]; then
+	RULE_DATA="$UPDATE_HISTORY/rules/v$active"
+fi
+
 diagnostic_log() {
 	if [ -n "$1" ]; then
 		logger -t xboxdownload_openwrt "run=$1 event=$2 $3"
@@ -111,7 +124,7 @@ public_ipv4() { address_check public4 "$1"; }
 
 alias_pool() {
 	LC_ALL=C awk -v check=pool -v first="${alias_start:-}" -v subnets="$lan_subnets" -v lan="$lan_ip" \
-		-v clients="$client" -f "$DATA/addresses.awk" "$DATA/domains"
+		-v clients="$client" -f "$DATA/addresses.awk" "$RULE_DATA/domains"
 }
 
 resolve_https_origins() (
@@ -127,7 +140,7 @@ resolve_https_origins() (
 			if (pool != "/dev/null" && (getline ip < pool) != 1) exit 1
 			print $1, ip, old[$1]
 		}
-	' "$previous" "$DATA/domains" > "$work/candidates" || exit 1
+	' "$previous" "$RULE_DATA/domains" > "$work/candidates" || exit 1
 	while read -r host alias old; do
 		(
 			origin=$(https_origin "$host" "$resolver")
