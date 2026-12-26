@@ -26,6 +26,7 @@ chmod +x "$data/supervise" "$data/http/cgi-bin/redirect" "$rpc"
 # Shorten only the periodic interval in this isolated copy.
 sed -i 's/sleep 30 /sleep 1 /' "$data/supervise"
 
+python3 -I tests/passwall.py "$root"
 ip link set lo up
 ip addr add 192.0.2.1/24 dev lo
 ip addr add 192.0.2.9/24 dev lo

@@ -798,8 +798,13 @@ probe() {
 }
 
 case "$1:$2" in
-	list:) echo '{"status":{"logs":"","check_conflict":1},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"dns_trace_start":{"address":""},"dns_trace_status":{"job":""},"nat_diagnostics":{"address":""},"mihomo_status":{},"mihomo_sync":{"core":"","action":""},"rules_status":{},"rules_apply":{"action":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
+	list:) echo '{"status":{"logs":"","check_conflict":1},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"dns_trace_start":{"address":""},"dns_trace_status":{"job":""},"nat_diagnostics":{"address":""},"passwall_status":{},"passwall_sync":{"action":"","revision":""},"mihomo_status":{},"mihomo_sync":{"core":"","action":""},"rules_status":{},"rules_apply":{"action":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
 	call:status) status ;;
+	call:passwall_status) exec sh "$DATA/passwall.sh" status ;;
+	call:passwall_sync)
+		action='' revision=''
+		json_load "$(cat)" && json_get_var action action && json_get_var revision revision || { result invalid; exit; }
+		case "$action" in apply|remove) exec sh "$DATA/passwall.sh" "$action" "$revision" ;; *) result invalid ;; esac ;;
 	call:mihomo_status) . "$DATA/mihomo.sh"; mihomo_status ;;
 	call:mihomo_sync)
 		. "$DATA/mihomo.sh"

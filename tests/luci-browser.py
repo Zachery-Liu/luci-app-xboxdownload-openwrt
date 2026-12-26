@@ -85,6 +85,13 @@ def configure_reply(state, call, requests):
             data.pop('service_log', None)
         if args.get('check_conflict') == 0:
             data.pop('dns_nat_conflict', None)
+    elif method == 'passwall_status':
+        data = dict(managed=state.get('_pw', 0), revision='fixture', engine='sing-box', node='myshunt',
+                    sources='192.168.1.2/32', domains='assets1.xboxlive.cn')
+    elif method == 'passwall_sync':
+        assert args['revision'] == 'fixture'
+        state['_pw'] = int(args['action'] == 'apply')
+        data = {'error': ''}
     elif method == 'mihomo_status':
         data = {'count': 4, 'instances': [{'name': 'openclash', 'home': '/etc/openclash',
                 'config': '/etc/openclash/active.yaml', 'state': state.get('_sync', 'absent')},
@@ -646,6 +653,17 @@ def check_about(browser, theme):
     notes = about.get_by_role('region', name='更新说明')
     timestamps = about.locator('time')
     expect(about.get_by_role('heading', name='Xbox 下载助手（OpenWrt）')).to_be_visible()
+    about.get_by_role('button', name='检测 PassWall').click()
+    expect(about.get_by_text('目标节点　sing-box · myshunt', exact=True)).to_be_visible()
+    about.get_by_text('只查看路由片段（不写入 PassWall）', exact=True).click()
+    route = json.loads(about.locator('pre').filter(has_text='source_ip_cidr').inner_text())
+    assert route['outbound'] == 'direct' and route['network'] == 'tcp' and route['port'] == 80
+    assert route['domain'] == ['assets1.xboxlive.cn'] and route['source_ip_cidr'] == ['192.168.1.2/32']
+    about.get_by_role('button', name='追加助手分流规则').click()
+    expect(about.get_by_text('助手规则已保存。', exact=False)).to_be_visible()
+    about.get_by_role('button', name='检测 PassWall').click()
+    about.get_by_role('button', name='移除助手分流规则').click()
+    expect(about.get_by_text('助手规则已移除。', exact=False)).to_be_visible()
     expect(about.get_by_text('启动配置　/opt/profile.yaml', exact=True)).to_be_visible()
     about.get_by_role('button', name='开启规则文件同步').click()
     about.get_by_role('button', name='关闭规则文件同步').click()

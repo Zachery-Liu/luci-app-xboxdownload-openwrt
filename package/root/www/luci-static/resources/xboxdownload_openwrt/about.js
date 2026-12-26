@@ -141,6 +141,71 @@ async function renderLog() {
 const ruleStatus = rpc.declare({ object, method: 'rules_status', reject: true });
 const ruleApply = rpc.declare({ object, method: 'rules_apply', params: ['action'], reject: true });
 
+const passwallStatus = rpc.declare({ object, method: 'passwall_status', reject: true });
+const passwallSync = rpc.declare({ object, method: 'passwall_sync', params: ['action', 'revision'], reject: true });
+
+function passwallPanel(writable) {
+	const check = button('检测 PassWall', 'neutral');
+	const report = E('div', { style: 'overflow-wrap:anywhere' });
+	const actions = E('div', { class: 'xb-row' });
+	const messages = {
+		missing: '没有找到 PassWall 配置。',
+		busy: '配置正在修改、有待提交的设置或存在临时覆盖。请先处理后重新检测。',
+		unsupported: '需要 PassWall 当前 TCP 节点为支持来源地址的 Xray 或 sing-box 分流节点。不会代为切换。',
+		inactive: '没有可用的下载规则。请启动助手并启用设备。',
+		conflict: '同名配置已存在或助手规则被手动修改，已停止写入。',
+		changed: '分流节点已切换。请先移除旧节点上的助手规则。',
+		dns: '检测到内核 DNS 分流，可能影响其他设备的域名解析，已停止写入。',
+		stale: '设备、规则或 PassWall 配置已变化，请重新检测。',
+		failed: '配置检查或写入失败，未应用更改。'
+	};
+	async function inspect(action, revision) {
+		check.disabled = true;
+		actions.replaceChildren();
+		try {
+			const r = action ? await passwallSync(action, revision) : await passwallStatus();
+			report.replaceChildren();
+			if (r.error) report.textContent = messages[r.error] || messages.failed;
+			else if (action) {
+				report.textContent = (action === 'apply' ? '助手规则已保存。' : '助手规则已移除。') +
+					'请在 PassWall 中应用配置使其生效。';
+				return;
+			} else {
+				report.append(E('p', {}, '目标节点　' + (r.engine === 'xray' ? 'Xray' : 'sing-box') + ' · ' + r.node),
+					E('p', {}, '设备　' + r.sources), E('p', {}, 'TCP 80　' + r.domains));
+			}
+			if (r.sources && r.domains && !action) {
+				const source = r.sources.split(' '), domains = r.domains.split(' ');
+				const route = r.engine === 'xray'
+					? { type: 'field', inboundTag: ['tcp_redir'], source, network: 'tcp', port: '80',
+						domain: domains.map(d => 'full:' + d), outboundTag: 'direct' }
+					: { source_ip_cidr: source, network: 'tcp', port: 80, domain: domains, action: 'route', outbound: 'direct' };
+				report.append(E('details', {}, [E('summary', {}, '只查看路由片段（不写入 PassWall）'),
+					E('p', {}, '供自管内核配置使用。核对入口和直连出站标签，合并到现有 ' +
+						(r.engine === 'xray' ? 'routing.rules' : 'route.rules') + ' 的兜底规则之前。不要覆盖整个配置。'),
+					E('pre', { style: 'white-space:pre-wrap;overflow-wrap:anywhere' }, JSON.stringify(route, null, 2))]));
+			}
+			function add(label, op) {
+				const b = button(label, 'neutral');
+				b.disabled = !writable;
+				b.addEventListener('click', () => inspect(op, r.revision));
+				actions.append(b);
+			}
+			if (!r.error) add(r.managed ? '更新助手分流规则' : '追加助手分流规则', 'apply');
+			if (r.managed && !action) add('移除助手分流规则', 'remove');
+		} catch {
+			report.textContent = 'PassWall 操作未确认，请重新检测。';
+		} finally { check.disabled = false; }
+	}
+	check.addEventListener('click', () => inspect());
+	return E('section', { class: 'cbi-section' }, [
+		E('h3', {}, '透明代理共存（PassWall）'),
+		E('p', {}, '在现有分流规则末尾追加下载直连，原规则优先。同域名 HTTP 文件也会直连。部分版本会让其他设备对这些域名的 DNS 查询也走直连。若要保持 DNS 不变，请只查看路由片段，不写入分流规则。'),
+		E('p', {}, '手动同步，不重启代理。设备或域名变化后需重新同步，停用或卸载前请移除规则。每次写入后需在 PassWall 中应用。'),
+		check, report, actions
+	]);
+}
+
 const mihomoStatus = rpc.declare({ object, method: 'mihomo_status', reject: true });
 const mihomoSync = rpc.declare({ object, method: 'mihomo_sync', params: ['core', 'action'], reject: true });
 
@@ -297,7 +362,7 @@ return baseclass.extend({
 				E('div', { class: 'xb-row xb-update-actions' }, [check, install, download, switchToGitHub, reload, logToggle]),
 				istoreNote, ipkNote, message
 			]),
-			logs, releaseNotes, rulePanel(writable), proxyPanel(writable)
+			logs, releaseNotes, rulePanel(writable), proxyPanel(writable), passwallPanel(writable)
 		]);
 		let release, busy = false, tracking = false, timer, failures = 0;
 		let isIpk = false, istoreManaged = false;
