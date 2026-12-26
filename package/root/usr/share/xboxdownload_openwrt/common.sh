@@ -380,6 +380,8 @@ load_settings() {
 		esac
 		config_get "$key" main "$key" "$default"
 	done
+	# Retire the experimental relay without breaking its saved configurations.
+	[ "$http_backend" != nginx-game ] || http_backend=nginx
 	# Both missing options and the old "none" sentinel mean no secondary override.
 	[ "${main2_ip:-}" != none ] || main2_ip=
 	[ "${legacy2_ip:-}" != none ] || legacy2_ip=
@@ -411,7 +413,7 @@ validate_settings() {
 	case "$mode" in redirect|dns) ;; *) printf invalid; return 1 ;; esac
 	case "${deployment:-gateway}" in gateway|shared|aliases) ;; *) printf deployment; return 1 ;; esac
 	[ -z "${alias_start:-}" ] || client_ipv4 "$alias_start" || { printf alias_start; return 1; }
-	case "${http_backend-auto}" in auto|uhttpd|nginx|nginx-game) ;; *) printf http_backend; return 1 ;; esac
+	case "${http_backend-auto}" in auto|uhttpd|nginx) ;; *) printf http_backend; return 1 ;; esac
 	[ -z "${nginx_path:-}" ] || valid_nginx_path "$nginx_path" || { printf nginx_path; return 1; }
 	case "$log_mode" in off|http|all) ;; *) printf invalid; return 1 ;; esac
 	valid_listener_port "${dns_port-$DNS_PORT}" || { printf dns_port; return 1; }
@@ -496,6 +498,19 @@ lan_network() {
 		case "$lan_dev" in *[!a-zA-Z0-9_.:-]*) false ;; *) true ;; esac
 }
 
+refresh_mihomo() {
+	local core
+	. "$DATA/mihomo.sh"
+	publish_mihomo "${1:-}" || {
+		diagnostic_log "${token:-}" event 'Could not update local Mihomo rules'
+		publish_mihomo || return 0
+	}
+	for core in openclash nikki; do
+		mirror_mihomo "$core" || diagnostic_log "${token:-}" event "Could not refresh $core provider"
+	done
+	return 0
+}
+
 with_service_lock() (
 	trap - EXIT
 	flock -x 8 && "$@"
@@ -555,6 +570,7 @@ release_aliases() {
 }
 
 clear_rules() {
+	refresh_mihomo
 	release_aliases || return 1
 	nft -f - <<-'EOF'
 		# The add/delete pair is atomic and also works on kernels without nft destroy.

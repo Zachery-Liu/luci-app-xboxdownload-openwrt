@@ -141,6 +141,68 @@ async function renderLog() {
 const ruleStatus = rpc.declare({ object, method: 'rules_status', reject: true });
 const ruleApply = rpc.declare({ object, method: 'rules_apply', params: ['action'], reject: true });
 
+const mihomoStatus = rpc.declare({ object, method: 'mihomo_status', reject: true });
+const mihomoSync = rpc.declare({ object, method: 'mihomo_sync', params: ['core', 'action'], reject: true });
+
+function proxyPanel(writable) {
+	const info = E('div', { style: 'overflow-wrap:anywhere' });
+	const refresh = button('重新检测', 'neutral');
+	const runtime = '/var/run/xboxdownload_openwrt/mihomo/xbox.yaml';
+	const filename = 'xboxdownload_openwrt.yaml';
+	const names = { openclash: 'OpenClash', nikki: 'Nikki' };
+	const snippet = path => E('pre', { style: 'white-space:pre-wrap;overflow-wrap:anywhere' },
+		'rule-providers:\n  xboxdownload:\n    type: file\n    behavior: classical\n    format: yaml\n    path: ' + path +
+		'\nrules:\n  - RULE-SET,xboxdownload,DIRECT');
+	async function detect() {
+		refresh.disabled = true;
+		try {
+			const result = await mihomoStatus();
+			info.replaceChildren(E('p', {}, '本地已生成 ' + result.count + ' 条直连规则。此数量不代表代理已加载。'));
+			const instances = result.instances || [];
+			if (!instances.length) info.append(E('p', {}, '未检测到运行中的 Mihomo。可按下方说明手动接入。'));
+			for (const item of instances) {
+				info.append(E('strong', {}, names[item.name] || 'Mihomo'),
+					E('p', {}, '工作目录　' + (item.home || '未知')),
+					E('p', {}, '启动配置　' + (item.config || '未知或由参数传入')));
+				if (!names[item.name]) continue;
+				const enabled = item.state === 'on';
+				info.append(E('p', {}, '规则文件　' + item.home + '/' + filename));
+				if (item.state === 'conflict') {
+					info.append(E('p', {}, '已有同名文件，已跳过。请使用手动接入。'));
+					continue;
+				}
+				const toggle = button(enabled ? '关闭规则文件同步' : '开启规则文件同步', 'neutral');
+				toggle.disabled = !writable;
+				toggle.addEventListener('click', async () => {
+					toggle.disabled = true;
+					try {
+						const r = await mihomoSync(item.name, enabled ? 'off' : 'on');
+						if (r.error) throw new Error();
+						await detect();
+					} catch {
+						toggle.disabled = false;
+						info.append(E('p', {}, '同步失败，请确认助手已启动、目录可写且无同名文件。'));
+					}
+				});
+				info.append(toggle, E('p', {}, '开启同步后，在' + names[item.name] +
+					' 的持久覆写中合并以下内容。保留原有规则，把直连项放到兜底规则之前。'), snippet('./' + filename));
+			}
+		} catch {
+			info.replaceChildren(E('p', {}, '检测失败，请重试。'));
+		} finally { refresh.disabled = false; }
+	}
+	refresh.addEventListener('click', detect);
+	detect();
+	return E('section', { class: 'cbi-section' }, [
+		E('h3', {}, '透明代理共存（Mihomo）'),
+		E('p', {}, '仅匹配已启用设备的 IPv4、Xbox 下载域名和 TCP 80。同域名的普通 HTTP 文件也会直连。同步只更新规则文件，不修改代理配置。'),
+		info, refresh,
+		E('details', {}, [E('summary', {}, '手动接入或自定义目录'),
+			E('p', {}, '将规则文件所在目录加入内核 SAFE_PATHS，保留原有目录。合并以下配置，首次接入需重新加载代理。'),
+			snippet(runtime), link(project + '/blob/main/docs/transparent-proxy.md', '接入与验证说明')])
+	]);
+}
+
 function rulePanel(writable) {
 	const info = E('p');
 	const controls = E('div', { class: 'xb-row xb-update-actions' });
@@ -235,7 +297,7 @@ return baseclass.extend({
 				E('div', { class: 'xb-row xb-update-actions' }, [check, install, download, switchToGitHub, reload, logToggle]),
 				istoreNote, ipkNote, message
 			]),
-			logs, releaseNotes, rulePanel(writable)
+			logs, releaseNotes, rulePanel(writable), proxyPanel(writable)
 		]);
 		let release, busy = false, tracking = false, timer, failures = 0;
 		let isIpk = false, istoreManaged = false;

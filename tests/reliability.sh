@@ -291,6 +291,17 @@ run_init start
 instance=$(cat "$run/instance")
 wait_value "$run/ready" "$instance"
 [ "$(stat -c %a "$run")" = 711 ]
+for attempt in $(seq 1 25); do
+	grep -Fq 'SRC-IP-CIDR,192.0.2.2/32' "$run/mihomo/xbox.yaml" && break
+	sleep 0.2
+done
+grep -Fq 'SRC-IP-CIDR,192.0.2.2/32),(NETWORK,TCP),(DST-PORT,80),(DOMAIN,assets1.xboxlive.cn)' "$run/mihomo/xbox.yaml"
+chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call mihomo_status | python3 -c '
+import json, sys
+status = json.load(sys.stdin)
+assert status["count"] > 0 and isinstance(status["instances"], list), status
+'
+echo 'PASS: active OpenWrt client appears in the local Mihomo provider'
 chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call status | python3 -c '
 import json, sys
 status = json.load(sys.stdin)

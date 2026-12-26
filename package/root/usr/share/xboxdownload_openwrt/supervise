@@ -8,6 +8,7 @@ backend=${11:-uhttpd}
 nginx_binary=${12:-}
 deployment=${13:-gateway}
 lan_dev=${14:-}
+active_clients=${15:-}
 token=$1
 lan_ip=$2
 mode=$3
@@ -490,6 +491,7 @@ refresh_https_origins() {
 set_interception() {
 	current_instance || return 1
 	if [ "$1" = bypass ]; then
+		refresh_mihomo
 		release_aliases && nft -f "$RUNDIR/bypass.nft" && rm -f "$RUNDIR/ready" && write_upstream_state "$2"
 	else
 		if [ "$mode:$deployment" = redirect:aliases ] && ! bind_aliases; then
@@ -498,6 +500,7 @@ set_interception() {
 		fi
 		apply_active_rules && write_upstream_state "$2" &&
 			rm -f "$RUNDIR/error" && printf '%s\n' "$token" > "$RUNDIR/ready" || return 1
+		refresh_mihomo "$active_clients"
 		: > "$lease.ready" || :
 	fi
 }

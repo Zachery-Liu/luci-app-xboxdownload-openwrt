@@ -46,7 +46,7 @@ select_http_backend() {
 	local mode=$1 preference=$2 nginx_binary=$3 uhttpd=${4:-/usr/sbin/uhttpd}
 	if [ "$mode" = dns ]; then
 		printf none
-	elif [ "$preference" != nginx ] && [ "$preference" != nginx-game ] && [ -x "$uhttpd" ]; then
+	elif [ "$preference" != nginx ] && [ -x "$uhttpd" ]; then
 		printf uhttpd
 	elif [ "$preference" != uhttpd ] && [ -n "$nginx_binary" ]; then
 		printf nginx
@@ -143,66 +143,6 @@ NGINX
 	' "$domains"
 }
 
-# Generate only literal, validated endpoints. No client header can select an
-# arbitrary upstream. Use the same secondary fallback as write_dns().
-game_endpoints() (
-	local address=$1 route host node
-	route=$(device_route "$address")
-	[ -z "$route" ] || read_device_route "$route"
-	for host in assets1 assets2 dlassets dlassets2; do
-		case "$host" in
-			assets1) node=${main_ip:-} ;;
-			assets2) node=${main2_ip:-${main_ip:-}} ;;
-			dlassets) node=${legacy_ip:-} ;;
-			dlassets2) node=${legacy2_ip:-${legacy_ip:-}} ;;
-		esac
-		[ -n "$node" ] && public_ipv4 "$node" || continue
-		printf '    if ($game_key = "%s:%s.xboxlive.cn") { set $game_node %s; }\n' "$address" "$host" "$node"
-	done
-)
-
-write_game_match() {
-	local address
-	cat <<'NGINX'
-    set $game_node "";
-    set $game_key "$remote_addr:$target";
-NGINX
-	for address in $(printf '%s\n' "${client:-}" | tr ',' ' '); do
-		client_ipv4 "$address" || return 1
-		game_endpoints "$address" || return 1
-	done
-	# Match the raw path before the query. The filename must repeat the
-	# four-part version from the directory. Reject encoded paths and suffixes.
-	cat <<'NGINX'
-    set $game_request "$game_node:$request_uri";
-    error_page 418 = @game;
-    if ($game_request ~* "^[0-9.]+:/[0-9]+/(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/){2}([0-9]+[.][0-9]+[.][0-9]+[.][0-9]+)[.][0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/[a-z0-9.-]+_\1_[a-z0-9_-]+[.](?:msixvc|xvc)(?:[?].*)?$") { return 418; }
-NGINX
-}
-
-write_game_proxy() {
-	cat <<'NGINX'
-location @game {
-    proxy_pass http://$game_node$request_uri;
-    proxy_set_header Host $target;
-    proxy_pass_request_headers off;
-    proxy_pass_request_body off;
-    proxy_set_header Content-Length "";
-    proxy_set_header Range $http_range;
-    proxy_set_header If-Range $http_if_range;
-    proxy_set_header If-Match $http_if_match;
-    proxy_set_header If-None-Match $http_if_none_match;
-    proxy_set_header If-Modified-Since $http_if_modified_since;
-    proxy_set_header User-Agent $http_user_agent;
-    proxy_ignore_headers X-Accel-Redirect X-Accel-Buffering;
-    proxy_buffering off;
-    proxy_max_temp_file_size 0;
-    proxy_connect_timeout 5s;
-    proxy_redirect off;
-}
-NGINX
-}
-
 write_nginx_redirect() {
 	cat <<'NGINX'
 location / {
@@ -213,7 +153,6 @@ location / {
     }
     if ($request_uri !~ ^/) { return 400; }
 NGINX
-	if [ "${http_backend:-}" = nginx-game ]; then write_game_match || return 1; fi
 	# Never send query parameters to the stats pipe, even when logging paths.
 	if [ "$2" != off ] && [ "$3" = 1 ]; then
 		cat <<'NGINX'
@@ -229,7 +168,6 @@ NGINX
     return 302 http://\$target\$request_uri;
 }
 NGINX
-	if [ "${http_backend:-}" = nginx-game ]; then write_game_proxy; fi
 }
 
 # Use exactly the same prefix and switches for the preflight and watched process.

@@ -85,6 +85,14 @@ def configure_reply(state, call, requests):
             data.pop('service_log', None)
         if args.get('check_conflict') == 0:
             data.pop('dns_nat_conflict', None)
+    elif method == 'mihomo_status':
+        data = {'count': 4, 'instances': [{'name': 'openclash', 'home': '/etc/openclash',
+                'config': '/etc/openclash/active.yaml', 'state': state.get('_sync', 'absent')},
+                {'name': 'mihomo', 'home': '/opt/core', 'config': '/opt/profile.yaml'}]}
+    elif method == 'mihomo_sync':
+        assert args['core'] == 'openclash'
+        state['_sync'] = args['action']
+        data = {'error': ''}
     elif method in ('rules_status', 'rules_apply'):
         data = {'version': '0', 'previous': '0', 'auto': 0, 'busy': 0, 'code': 0}
     elif method == 'update_status':
@@ -576,8 +584,6 @@ def check_listener_settings(browser, theme):
     expect(dns_port).to_have_value('15353')
     dns_port.fill('25354')
     state.pop('error')
-    backend.select_option('nginx-game')
-    expect(backend).to_have_value('nginx-game')
     backend.select_option('nginx')
     state['_configure_error'] = 'missing_nginx'
     apply(page)
@@ -640,6 +646,10 @@ def check_about(browser, theme):
     notes = about.get_by_role('region', name='更新说明')
     timestamps = about.locator('time')
     expect(about.get_by_role('heading', name='Xbox 下载助手（OpenWrt）')).to_be_visible()
+    expect(about.get_by_text('启动配置　/opt/profile.yaml', exact=True)).to_be_visible()
+    about.get_by_role('button', name='开启规则文件同步').click()
+    about.get_by_role('button', name='关闭规则文件同步').click()
+    expect(about.get_by_role('button', name='开启规则文件同步')).to_be_visible()
     expect(about.get_by_role('link', name='Zachery Liu')).to_have_attribute('href', 'https://github.com/Zachery-Liu')
     expect(about.get_by_role('link', name='AGPL-3.0-only')).to_have_attribute('href', project + '/blob/main/LICENSE')
     expect(about.get_by_role('link', name=project, exact=True)).to_have_attribute('href', project)

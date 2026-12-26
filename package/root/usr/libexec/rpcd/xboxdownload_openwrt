@@ -360,7 +360,7 @@ configure_settings() {
 			return
 		fi
 		backend=$(select_http_backend "$mode" "$http_backend" "$nginx_binary") || {
-			if [ -n "$nginx_path" ] && [ "$http_backend" != uhttpd ]; then result nginx_path; else result "missing_${http_backend%-game}"; fi
+			if [ -n "$nginx_path" ] && [ "$http_backend" != uhttpd ]; then result nginx_path; else result "missing_$http_backend"; fi
 			return
 		}
 		if [ "$backend" = nginx ] || { [ -n "$nginx_path" ] && [ "$previous_path" != "$nginx_path" ]; }; then
@@ -396,7 +396,7 @@ configure_settings() {
 			nft_fib) apply_error=nft_fib ;;
 			"$HTTP_HEALTH_ERROR") apply_error=http_redirect ;;
 			'Invalid settings: nginx_path') apply_error=nginx_path ;;
-			'Missing HTTP backend: '*) apply_error="missing_${http_backend%-game}" ;;
+			'Missing HTTP backend: '*) apply_error="missing_$http_backend" ;;
 			'nginx HTTP rewrite module unavailable'|'nginx version not recognized'|'nginx could not start') apply_error=$detail ;;
 			'nginx configuration test failed') apply_error=nginx_config ;;
 			'DNS listener port '*' is in use'|'HTTP listener port '*' is in use'|'No free device DNS listener port'|\
@@ -798,8 +798,15 @@ probe() {
 }
 
 case "$1:$2" in
-	list:) echo '{"status":{"logs":"","check_conflict":1},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"dns_trace_start":{"address":""},"dns_trace_status":{"job":""},"nat_diagnostics":{"address":""},"rules_status":{},"rules_apply":{"action":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
+	list:) echo '{"status":{"logs":"","check_conflict":1},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"dns_trace_start":{"address":""},"dns_trace_status":{"job":""},"nat_diagnostics":{"address":""},"mihomo_status":{},"mihomo_sync":{"core":"","action":""},"rules_status":{},"rules_apply":{"action":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
 	call:status) status ;;
+	call:mihomo_status) . "$DATA/mihomo.sh"; mihomo_status ;;
+	call:mihomo_sync)
+		. "$DATA/mihomo.sh"
+		core='' action=''
+		json_load "$(cat)" && json_get_var core core && json_get_var action action || { result invalid; exit; }
+		case "$action" in on|off) ;; *) result invalid; exit ;; esac
+		if with_service_lock mirror_mihomo "$core" "$action"; then result ''; else result failed; fi ;;
 	call:rules_status) exec sh "$DATA/subscription.sh" status ;;
 	call:rules_apply)
 		action=

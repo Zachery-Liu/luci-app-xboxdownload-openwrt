@@ -75,7 +75,7 @@ const errors = {
 	deployment: '请选择有效的部署模式。',
 	alias_start: '请预留同一 LAN 网段内的 17 个连续地址，避开路由器和加速设备的地址。',
 	alias_busy: '无法绑定 17 个独立 IP。请检查地址占用、LAN 接口和 IPv4 转发设置。',
-	http_backend: '请选择有效的 HTTP 后端。',
+	http_backend: '请选择自动、uhttpd 或 nginx。',
 	missing_uhttpd: '未安装 uhttpd。请先安装，或将 HTTP 后端改为「自动」。',
 	missing_nginx: '未找到 nginx。请安装带 HTTP rewrite 模块的 nginx、指定程序路径，或将 HTTP 后端改为「自动」。',
 	nginx_path: '请检查 nginx 程序路径。请选择可执行的 ELF 二进制文件，文件和上级目录须归 root 所有，且组和其他用户不能写入。',
@@ -132,11 +132,11 @@ const backendErrors = {
 function httpBackendNotice(data) {
 	if (data.mode === 'dns' || data.running) return '';
 	const { uhttpd, nginx } = data.http_backends || {};
-	if (data.nginx_path && nginx === false && (['nginx', 'nginx-game'].includes(data.http_backend) ||
+	if (data.nginx_path && nginx === false && (data.http_backend === 'nginx' ||
 		(data.http_backend !== 'uhttpd' && uhttpd === false))) return errors.nginx_path;
 	if (uhttpd === false && nginx === false) return errors.missing_auto;
 	if (data.http_backend === 'uhttpd' && uhttpd === false) return errors.missing_uhttpd;
-	if (['nginx', 'nginx-game'].includes(data.http_backend) && nginx === false) return errors.missing_nginx;
+	if (data.http_backend === 'nginx' && nginx === false) return errors.missing_nginx;
 	// A newly installed backend can resolve an earlier startup error without a restart.
 	if (data.http_backends && data.error?.startsWith('Missing HTTP backend: ')) return '';
 	return backendErrors[data.error] || '';
@@ -316,12 +316,11 @@ return view.extend({
 		settings.taboption('ports', form.DummyValue, '_runtime_ports', '当前监听端口').renderWidget = () => runtimePorts;
 
 		const backend = option(settings, form.ListValue, 'http_backend', 'HTTP 后端',
-			'自动模式优先使用 uhttpd，未安装时使用 nginx。游戏包转发需要 nginx 的 proxy 模块和已配置的 Xbox IPv4 节点。仅识别指定设备的 HTTP 游戏包，由路由器连接节点。若代理接管路由器自身流量，仍可能经过代理。其他请求沿用原规则。节点加速模式不启动 HTTP 后端。', 'ports');
+			'自动模式优先使用 uhttpd，未安装时使用 nginx。选择「节点加速」时不启动 HTTP 后端。', 'ports');
 		backend.default = 'auto';
 		backend.value('auto', '自动');
 		backend.value('uhttpd', 'uhttpd');
 		backend.value('nginx', 'nginx');
-		backend.value('nginx-game', 'nginx（游戏包转发）');
 		option(settings, form.Value, 'nginx_path', 'nginx 程序路径',
 			'留空自动查找。手动指定时填写 /usr、/opt、/bin 或 /sbin 下名为 nginx 的可执行文件绝对路径，例如 /opt/sbin/nginx。程序需包含 HTTP rewrite 模块。', 'ports').placeholder = '自动查找，优先 /usr/sbin/nginx';
 		const backendSources = E('div', { class: 'xb-overview-values' });

@@ -112,97 +112,6 @@ def check_redirects(mode, paths, binary, shared=False):
     print(f'PASS: nginx redirects, health check, statistics and privacy (log_mode={mode}, log_path={paths})')
 
 
-def check_game_proxy():
-    from http.server import BaseHTTPRequestHandler, HTTPServer
-    from threading import Thread
-    import re
-
-    seen = []
-
-    class Origin(BaseHTTPRequestHandler):
-        def do_GET(self):
-            seen.append((self.command, self.path, self.headers['Host'], self.headers['Range'],
-                         self.headers.get('Cookie'), self.headers.get('Authorization')))
-            self.send_response(206)
-            self.send_header('Content-Length', '4')
-            self.send_header('Content-Range', 'bytes 1-4/8')
-            self.end_headers()
-            if self.command == 'GET':
-                self.wfile.write(b'game')
-
-        do_HEAD = do_GET
-
-        def log_message(self, *args):
-            pass
-
-    with socket.socket() as sock:
-        sock.bind((host, 0))
-        port = sock.getsockname()[1]
-    setup = """
-        . "$1/common.sh"
-        DATA=$1
-        . "$2"
-        http_backend=nginx-game
-        client=192.0.2.10,192.0.2.11
-        main_ip=93.184.216.12
-        legacy_ip=10.0.0.1
-        device_routes=192.0.2.10/0//93.184.216.10////////93.184.216.11/
-        prepare_nginx "$3" "$4" 127.0.0.1 "$5" "$1/domains" off 0
-    """
-    subprocess.run(['sh', '-c', setup, 'sh', data, script, prefix, nginx, str(port)], check=True)
-    rules = prefix / 'redirect.conf'
-    text = rules.read_text()
-    assert '192.0.2.10:assets1.xboxlive.cn") { set $game_node 93.184.216.10;' in text, text
-    assert '192.0.2.10:assets2.xboxlive.cn") { set $game_node 93.184.216.11;' in text
-    assert '192.0.2.11:assets2.xboxlive.cn") { set $game_node 93.184.216.12;' in text
-    assert '10.0.0.1' not in text
-    samples = re.findall(r'(?:halo|gears|forza)\) path=(/\S+)', (data.parents[1] / 'libexec/rpcd/xboxdownload_openwrt').read_text())
-    assert len(samples) == 3
-    with HTTPServer((host, 0), Origin) as origin:
-        # Replace only the fixture client and primary CDN endpoint with loopback.
-        rules.write_text(text.replace('192.0.2.10:', host + ':').replace('93.184.216.10;', host + ';')
-                         .replace('http://$game_node$request_uri', f'http://$game_node:{origin.server_port}$request_uri'))
-        Thread(target=origin.serve_forever, daemon=True).start()
-        server = subprocess.Popen(shell('exec_nginx', prefix, nginx), stdout=subprocess.PIPE)
-        try:
-            for _ in range(100):
-                assert server.poll() is None
-                try:
-                    request(port, 'assets1.xboxlive.com', probe)
-                    break
-                except ConnectionRefusedError:
-                    time.sleep(.03)
-            for sample in samples:
-                uri = sample + '?sig=A%2Fb&part=2&part=3'
-                for method in ['GET', 'HEAD']:
-                    conn = HTTPConnection(host, port, timeout=3)
-                    conn.request(method, uri, headers={'Host': 'xvcf1.xboxlive.com', 'Range': 'bytes=1-4',
-                                                      'Authorization': 'secret', 'Cookie': 'secret'})
-                    res = conn.getresponse()
-                    assert res.status == 206 and res.getheader('Content-Range') == 'bytes 1-4/8', res.status
-                    assert res.read() == (b'game' if method == 'GET' else b'')
-                    conn.close()
-                    assert seen[-1] == (method, uri, 'assets1.xboxlive.cn', 'bytes=1-4', None, None)
-            for path in ['/store.json?file=' + sample, '/logo.xvc', sample + '.json', '/Z/routing/extraextralarge.txt',
-                         re.sub(r'_\d+[.]', '_999.', sample, count=1), sample.replace('/', '/%2F', 1)]:
-                request(port, 'assets1.xboxlive.com', path)
-            # An unselected device cannot opt in via a forwarded address.
-            if Path('/proc/self/fd').exists():
-                conn = HTTPConnection(host, port, timeout=3, source_address=('127.0.0.2', 0))
-                conn.request('GET', sample, headers={'Host': 'assets1.xboxlive.com', 'X-Forwarded-For': host})
-                assert conn.getresponse().status == 302
-                conn.close()
-            request(port, 'dlassets.xboxlive.com', sample)
-            request(port, 'us.cdn.blizzard.com', sample)
-            request(port, 'assets1.xboxlive.com', sample, 'POST', 405)
-            assert len(seen) == 6
-        finally:
-            server.terminate()
-            server.communicate(timeout=5)
-            origin.shutdown()
-    print('PASS: game proxy verifies device, target and version, preserves Range and falls back to 302')
-
-
 with tempfile.TemporaryDirectory() as tmp:
     lab = Path(tmp)
     prefix = lab / 'private'
@@ -249,8 +158,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert helper('select_http_backend', 'redirect', 'uhttpd', nginx, uhttpd).stdout == 'uhttpd'
     assert helper('select_http_backend', 'dns', 'nginx', nginx, uhttpd).stdout == 'none'
     assert helper('select_http_backend', 'redirect', 'auto', nginx, uhttpd).stdout == 'uhttpd'
-    assert helper('select_http_backend', 'redirect', 'nginx-game', nginx, uhttpd).stdout == 'nginx'
-    check_game_proxy()
     capture = lab / 'records'
     logger = lab / 'logger'
     logger.write_text('#!/bin/sh\ncat >> "$(dirname "$0")/records"\n')
