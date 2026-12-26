@@ -92,7 +92,7 @@ sleep 0.2
 launch_supervisor nxdomain-only
 wait_value "$run/ready" nxdomain-only
 wait_value "$run/upstream-state" fallback
-query() { dig +short +tries=1 +time=2 @127.0.0.1 -p 15353 "$1"; }
+query() { dig +short +tries=1 +time=2 @127.0.0.1 -p 25353 "$1"; }
 [ "$(query fallback.ordinary.test)" = 93.184.216.10 ]
 [ "$(query assets1.xboxlive.com)" = 192.0.0.8 ]
 kill "$supervisor" "$negative_dns"
@@ -377,11 +377,12 @@ table inet test_dns_redirect {
 	chain unrelated {
 		type nat hook prerouting priority -150; policy accept;
 		iifname "wan-test" udp dport 53 redirect to :53
+		iifname != "lo" udp dport 53 redirect to :53
 		tcp dport 80 redirect to :8080
 	}
 	chain dns_entry {
 		type nat hook prerouting priority -130; policy accept;
-		jump dns_rules
+		iifname "l*" jump dns_rules
 	}
 	chain dns_rules {
 		meta l4proto { tcp, udp } th dport 53 redirect to :53

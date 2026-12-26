@@ -441,7 +441,7 @@ start_service() {
 	fi
 	backend=$(select_http_backend "$mode" "$http_backend" "$nginx_binary") || {
 		[ -z "$nginx_path" ] || [ "$http_backend" = uhttpd ] || { report_error 'Invalid settings: nginx_path'; return 1; }
-		report_error "Missing HTTP backend: ${http_backend-auto}"
+		report_error "Missing HTTP backend: ${http_backend%-game}"
 		return 1
 	}
 	if [ "$mode" = redirect ]; then

@@ -360,7 +360,7 @@ configure_settings() {
 			return
 		fi
 		backend=$(select_http_backend "$mode" "$http_backend" "$nginx_binary") || {
-			if [ -n "$nginx_path" ] && [ "$http_backend" != uhttpd ]; then result nginx_path; else result "missing_$http_backend"; fi
+			if [ -n "$nginx_path" ] && [ "$http_backend" != uhttpd ]; then result nginx_path; else result "missing_${http_backend%-game}"; fi
 			return
 		}
 		if [ "$backend" = nginx ] || { [ -n "$nginx_path" ] && [ "$previous_path" != "$nginx_path" ]; }; then
@@ -396,7 +396,7 @@ configure_settings() {
 			nft_fib) apply_error=nft_fib ;;
 			"$HTTP_HEALTH_ERROR") apply_error=http_redirect ;;
 			'Invalid settings: nginx_path') apply_error=nginx_path ;;
-			'Missing HTTP backend: '*) apply_error="missing_$http_backend" ;;
+			'Missing HTTP backend: '*) apply_error="missing_${http_backend%-game}" ;;
 			'nginx HTTP rewrite module unavailable'|'nginx version not recognized'|'nginx could not start') apply_error=$detail ;;
 			'nginx configuration test failed') apply_error=nginx_config ;;
 			'DNS listener port '*' is in use'|'HTTP listener port '*' is in use'|'No free device DNS listener port'|\

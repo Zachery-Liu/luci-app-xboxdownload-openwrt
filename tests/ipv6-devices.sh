@@ -167,10 +167,10 @@ main2_ip=93.184.216.24
 legacy2_ip=93.184.216.14
 check_pair "$(write_dns)" 93.184.216.24 93.184.216.14
 route=192.0.2.2/0//93.184.216.33/93.184.216.43//////
-check_pair "$(write_device_dns "$route" 15354 system)" 93.184.216.33 93.184.216.43
-check_pair "$(write_device_dns "$route//93.184.216.44" 15354 system)" 93.184.216.33 93.184.216.44
-check_pair "$(write_device_dns "$route/93.184.216.34/" 15354 system)" 93.184.216.34 93.184.216.43
-records=$(write_device_dns '192.0.2.2/0///////////' 15354 system)
+check_pair "$(write_device_dns "$route" 25354 system)" 93.184.216.33 93.184.216.43
+check_pair "$(write_device_dns "$route//93.184.216.44" 25354 system)" 93.184.216.33 93.184.216.44
+check_pair "$(write_device_dns "$route/93.184.216.34/" 25354 system)" 93.184.216.34 93.184.216.43
+records=$(write_device_dns '192.0.2.2/0///////////' 25354 system)
 case "$records" in *assets2.xboxlive.cn*) exit 1 ;; esac
 EOF
 assert_rpc_error '' configure '{"main_ip":"","legacy_ip":""}'
@@ -519,7 +519,7 @@ wait_dns_answer() {
 wait_dns_answer 192.0.2.1 assets1.xboxlive.com 93.184.216.50
 wait_dns_answer 198.51.100.2 ordinary.test 93.184.216.41
 chroot "$root" sh /tmp/generate.sh
-chroot "$root" /usr/share/xboxdownload_openwrt/supervise dual-stack-test 192.0.2.1 redirect '' '[fe80::1%br-xbtest]:15353' '' 1 all &
+chroot "$root" /usr/share/xboxdownload_openwrt/supervise dual-stack-test 192.0.2.1 redirect '' '[fe80::1%br-xbtest]:25353' '' 1 all &
 supervisor=$!
 children="$children $supervisor"
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -611,8 +611,8 @@ import json, sys
 status = json.load(sys.stdin)
 assert status["stats"]["http_redirects"] == 1, status["stats"]
 summary = next(line for line in status["service_log"].splitlines() if "Service started in redirect mode" in line)
-assert "DNS 15353 TCP/UDP, HTTP 302 18080 TCP" in summary, summary
-assert "device DNS 192.0.2.2 -> 15354 TCP/UDP" in summary, summary
+assert "DNS 25353 TCP/UDP, HTTP 302 18080 TCP" in summary, summary
+assert "device DNS 192.0.2.2 -> 25354 TCP/UDP" in summary, summary
 rows = [row.split("\t", 3)[1:] for row in status["log"].splitlines()]
 queries = {(kind, addr.split("%", 1)[0], detail) for kind, addr, detail in rows if kind.startswith("DNS ")}
 assert ("DNS A", "192.0.2.2", "assets1.xboxlive.com") in queries, rows
@@ -638,7 +638,7 @@ echo 'PASS: secondary download and SRV hosts redirect to the intended CDN host a
 rpc clear_logs </dev/null | python3 -c 'import json, sys; assert not json.load(sys.stdin)["error"]'
 rpc status </dev/null | python3 -c 'import json, sys; assert not json.load(sys.stdin)["log"]'
 echo 'PASS: DNS query logs include selected IPv4 and IPv6 clients and exclude other IPv6 sources'
-if nsenter -t "$other" -n dig +tries=1 +time=1 @fd10::1 -p 15353 ordinary.test A >/dev/null 2>&1; then
+if nsenter -t "$other" -n dig +tries=1 +time=1 @fd10::1 -p 25353 ordinary.test A >/dev/null 2>&1; then
 	echo 'The system-mode device reached the private DNS port' >&2
 	exit 1
 fi
@@ -650,7 +650,7 @@ chroot "$root" nft -f - <<'EOF'
 table inet dns_probe_fault {
 	chain output {
 		type filter hook output priority 0; policy accept;
-		ip6 daddr fe80::1 tcp dport 15353 drop
+		ip6 daddr fe80::1 tcp dport 25353 drop
 	}
 }
 EOF
@@ -660,11 +660,11 @@ for attempt in $(seq 1 100); do
 done
 [ "$(cat "$run/upstream-state")" = dns_unavailable ]
 [ ! -e "$run/ready" ]
-chroot "$root" logread -e 'xboxdownload_openwrt: ' | grep -Fq 'Default DNS check failed on port 15353 (IPv6 TCP)'
+chroot "$root" logread -e 'xboxdownload_openwrt: ' | grep -Fq 'Default DNS check failed on port 25353 (IPv6 TCP)'
 expect 93.184.216.50 "$xbox" @192.0.2.1 assets1.xboxlive.com A
 expect 93.184.216.50 "$xbox" @fd10::1 assets1.xboxlive.com A +tcp
 nsenter -t "$blocked" -n ping -6 -c 1 -W 2 2001:db8:2::2 >/dev/null
-if nsenter -t "$xbox" -n dig +tries=1 +time=1 @fd10::1 -p 15353 ordinary.test A >/dev/null 2>&1; then
+if nsenter -t "$xbox" -n dig +tries=1 +time=1 @fd10::1 -p 25353 ordinary.test A >/dev/null 2>&1; then
 	echo 'The private IPv6 DNS port was reachable while interception was paused' >&2
 	exit 1
 fi
@@ -684,7 +684,7 @@ chroot "$root" nft -f - <<'EOF'
 table inet dns_probe_fault {
 	chain output {
 		type filter hook output priority 0; policy accept;
-		ip daddr 192.0.2.1 tcp dport 15354 drop
+		ip daddr 192.0.2.1 tcp dport 25354 drop
 	}
 }
 EOF
@@ -694,7 +694,7 @@ for attempt in $(seq 1 100); do
 done
 [ "$(cat "$run/upstream-state")" = dns_unavailable ]
 sleep 3
-diagnostic='Device DNS for 192.0.2.2 on port 15354: local IPv4 TCP probe failed'
+diagnostic='Device DNS for 192.0.2.2 on port 25354: local IPv4 TCP probe failed'
 [ "$(chroot "$root" logread -e 'xboxdownload_openwrt: ' | grep -Fc "$diagnostic")" -eq 1 ]
 chroot "$root" nft delete table inet dns_probe_fault
 for attempt in $(seq 1 100); do
@@ -831,7 +831,7 @@ echo 'PASS: mixed per-device IPv6 policies, IPv4 acceleration, and startup/stop 
 chroot "$root" sh /tmp/generate.sh '192.0.2.2,192.0.2.5'
 printf 'off 0\n' > "$run/http-log"
 dns_before=$(cat "$run/stat-dns")
-chroot "$root" /usr/share/xboxdownload_openwrt/supervise dual-stack-test 192.0.2.1 redirect '' '[fe80::1%br-xbtest]:15353' '' 1 off &
+chroot "$root" /usr/share/xboxdownload_openwrt/supervise dual-stack-test 192.0.2.1 redirect '' '[fe80::1%br-xbtest]:25353' '' 1 off &
 supervisor=$!
 children="$children $supervisor"
 for attempt in $(seq 1 25); do
@@ -859,5 +859,5 @@ if wait "$supervisor"; then
 	echo 'Supervisor unexpectedly succeeded after the DNS listener exited' >&2
 	exit 1
 fi
-chroot "$root" logread -e 'xboxdownload_openwrt: ' | grep -Eq 'Listener process exited \(status [0-9]+\): default DNS on port 15353'
+chroot "$root" logread -e 'xboxdownload_openwrt: ' | grep -Eq 'Listener process exited \(status [0-9]+\): default DNS on port 25353'
 echo 'PASS: an exited listener reports the process status and actual port'

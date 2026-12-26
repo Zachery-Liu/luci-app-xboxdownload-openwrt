@@ -56,11 +56,14 @@ $1 == "type" && $2 == "nat" && $4 == "prerouting" && $5 == "priority" {
 !plugin {
 	rule = $0
 	sub(/ comment ".*$/, "", rule)
-	if (match(rule, /(^|[[:space:]])iifname "[^"]+"/)) {
+	if (match(rule, /(^|[[:space:]])iifname (!= )?"[^"]+"/)) {
 		interface = substr(rule, RSTART, RLENGTH)
-		sub(/^[[:space:]]*iifname "/, "", interface)
+		negated = interface ~ /iifname != /
+		sub(/^[[:space:]]*iifname (!= )?"/, "", interface)
 		sub(/"$/, "", interface)
-		if (interface != lan) next
+		matches = (interface == lan)
+		if (sub(/[*]$/, "", interface)) matches = (index(lan, interface) == 1)
+		if (matches == negated) next
 	}
 	if (family != "ip6") inspect_rule(rule, 4)
 	if (family != "ip") inspect_rule(rule, 6)

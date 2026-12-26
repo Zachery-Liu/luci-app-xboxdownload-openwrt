@@ -1,7 +1,7 @@
 RUNDIR=/var/run/xboxdownload_openwrt
 DATA=/usr/share/xboxdownload_openwrt
 UPDATE_HISTORY=/etc/xboxdownload_openwrt
-DNS_PORT=15353
+DNS_PORT=25353
 HTTP_PORT=18080
 # Keep device DNS ahead of the -105 prerouting chain used by some firmware builds.
 DNS_NAT_PRIORITY=-110
@@ -411,7 +411,7 @@ validate_settings() {
 	case "$mode" in redirect|dns) ;; *) printf invalid; return 1 ;; esac
 	case "${deployment:-gateway}" in gateway|shared|aliases) ;; *) printf deployment; return 1 ;; esac
 	[ -z "${alias_start:-}" ] || client_ipv4 "$alias_start" || { printf alias_start; return 1; }
-	case "${http_backend-auto}" in auto|uhttpd|nginx) ;; *) printf http_backend; return 1 ;; esac
+	case "${http_backend-auto}" in auto|uhttpd|nginx|nginx-game) ;; *) printf http_backend; return 1 ;; esac
 	[ -z "${nginx_path:-}" ] || valid_nginx_path "$nginx_path" || { printf nginx_path; return 1; }
 	case "$log_mode" in off|http|all) ;; *) printf invalid; return 1 ;; esac
 	valid_listener_port "${dns_port-$DNS_PORT}" || { printf dns_port; return 1; }

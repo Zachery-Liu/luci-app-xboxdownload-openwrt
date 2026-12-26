@@ -36,7 +36,7 @@ const pendingKey = 'xboxdownload-openwrt.pending-settings';
 const serviceLogLimitKey = 'xboxdownload-openwrt.service-log-limit';
 const viewPath = 'admin/services/xboxdownload_openwrt';
 const deploymentLabels = { gateway: '主路由', shared: '旁路由（精简模式）', aliases: '旁路由（完整模式）' };
-const settingDefaults = { deployment: 'gateway', mode: 'redirect', filter_aaaa: '0', dns_port: '15353', http_port: '18080', http_backend: 'auto', log_mode: 'http', log_path: '0' };
+const settingDefaults = { deployment: 'gateway', mode: 'redirect', filter_aaaa: '0', dns_port: '25353', http_port: '18080', http_backend: 'auto', log_mode: 'http', log_path: '0' };
 const modeLabels = { redirect: '跳转加速（DNS + HTTP 302）', dns: '节点加速（仅 DNS）' };
 const dnsPauseNotices = {
 	unavailable: '上游 DNS 探测失败，已撤下加速接管。设备使用系统 DNS，探测恢复后自动继续。',
@@ -75,7 +75,7 @@ const errors = {
 	deployment: '请选择有效的部署模式。',
 	alias_start: '请预留同一 LAN 网段内的 17 个连续地址，避开路由器和加速设备的地址。',
 	alias_busy: '无法绑定 17 个独立 IP。请检查地址占用、LAN 接口和 IPv4 转发设置。',
-	http_backend: '请选择自动、uhttpd 或 nginx。',
+	http_backend: '请选择有效的 HTTP 后端。',
 	missing_uhttpd: '未安装 uhttpd。请先安装，或将 HTTP 后端改为「自动」。',
 	missing_nginx: '未找到 nginx。请安装带 HTTP rewrite 模块的 nginx、指定程序路径，或将 HTTP 后端改为「自动」。',
 	nginx_path: '请检查 nginx 程序路径。请选择可执行的 ELF 二进制文件，文件和上级目录须归 root 所有，且组和其他用户不能写入。',
@@ -132,11 +132,11 @@ const backendErrors = {
 function httpBackendNotice(data) {
 	if (data.mode === 'dns' || data.running) return '';
 	const { uhttpd, nginx } = data.http_backends || {};
-	if (data.nginx_path && nginx === false && (data.http_backend === 'nginx' ||
+	if (data.nginx_path && nginx === false && (['nginx', 'nginx-game'].includes(data.http_backend) ||
 		(data.http_backend !== 'uhttpd' && uhttpd === false))) return errors.nginx_path;
 	if (uhttpd === false && nginx === false) return errors.missing_auto;
 	if (data.http_backend === 'uhttpd' && uhttpd === false) return errors.missing_uhttpd;
-	if (data.http_backend === 'nginx' && nginx === false) return errors.missing_nginx;
+	if (['nginx', 'nginx-game'].includes(data.http_backend) && nginx === false) return errors.missing_nginx;
 	// A newly installed backend can resolve an earlier startup error without a restart.
 	if (data.http_backends && data.error?.startsWith('Missing HTTP backend: ')) return '';
 	return backendErrors[data.error] || '';
@@ -309,18 +309,19 @@ return view.extend({
 		option(settings, form.Flag, 'filter_aaaa', '过滤默认线路 DNS 应答中的 IPv6 地址',
 			'开启后，使用默认线路的设备通过插件查询域名时只会收到 IPv4 地址。选择「保留 IPv6，接管 DNS」的设备仍可查询普通域名的 IPv6 地址。', 'dns');
 		option(settings, form.Value, 'dns_port', 'DNS 起始端口',
-			'默认 15353。需要独立 DNS 实例的设备会从后续空闲端口分配。', 'ports').datatype = 'range(1024,65535)';
+			'默认 25353。需要独立 DNS 实例的设备会从后续空闲端口分配。', 'ports').datatype = 'range(1024,65535)';
 		option(settings, form.Value, 'http_port', 'HTTP 302 监听端口',
 			'默认 18080。所有设备共用，仅在启用「跳转加速」时监听。', 'ports').datatype = 'range(1024,65535)';
 		const runtimePorts = E('div', { class: 'xb-overview-values' });
 		settings.taboption('ports', form.DummyValue, '_runtime_ports', '当前监听端口').renderWidget = () => runtimePorts;
 
 		const backend = option(settings, form.ListValue, 'http_backend', 'HTTP 后端',
-			'自动模式优先使用 uhttpd，未安装时使用 nginx。选择「节点加速」时不启动 HTTP 后端。', 'ports');
+			'自动模式优先使用 uhttpd，未安装时使用 nginx。游戏包转发需要 nginx 的 proxy 模块和已配置的 Xbox IPv4 节点。仅识别指定设备的 HTTP 游戏包，由路由器连接节点。若代理接管路由器自身流量，仍可能经过代理。其他请求沿用原规则。节点加速模式不启动 HTTP 后端。', 'ports');
 		backend.default = 'auto';
 		backend.value('auto', '自动');
 		backend.value('uhttpd', 'uhttpd');
 		backend.value('nginx', 'nginx');
+		backend.value('nginx-game', 'nginx（游戏包转发）');
 		option(settings, form.Value, 'nginx_path', 'nginx 程序路径',
 			'留空自动查找。手动指定时填写 /usr、/opt、/bin 或 /sbin 下名为 nginx 的可执行文件绝对路径，例如 /opt/sbin/nginx。程序需包含 HTTP rewrite 模块。', 'ports').placeholder = '自动查找，优先 /usr/sbin/nginx';
 		const backendSources = E('div', { class: 'xb-overview-values' });

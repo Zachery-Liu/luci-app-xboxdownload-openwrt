@@ -544,7 +544,7 @@ def check_fib_notice(browser, theme):
 
 def check_listener_settings(browser, theme):
     page = browser.new_page()
-    state = dict(initial, running=False, error='DNS listener port 15353 is in use')
+    state = dict(initial, running=False, error='DNS listener port 25353 is in use')
     requests = []
     serve_luci(page, theme, state, requests, [])
     page.goto(base_url + '/service')
@@ -553,7 +553,7 @@ def check_listener_settings(browser, theme):
     page.get_by_role('button', name='修改监听端口').click()
     settings = page.locator('#cbi-xboxdownload-settings')
     dns_port = settings.get_by_label('DNS 起始端口')
-    expect(dns_port).to_have_value('15353')
+    expect(dns_port).to_have_value('25353')
     expect(settings.get_by_label('HTTP 302 监听端口')).to_have_value('18080')
     backend = settings.get_by_label('HTTP 后端', exact=True)
     expect(backend).to_have_value('auto')
@@ -565,17 +565,19 @@ def check_listener_settings(browser, theme):
     rows = settings.locator('[data-tab="ports"] [data-name]').evaluate_all('(nodes) => nodes.map(n => n.dataset.name)')
     assert rows.index('_runtime_ports') == rows.index('http_port') + 1 and rows.index('http_backend') > rows.index('_runtime_ports'), rows
     expect(settings.get_by_text('暂无已验证的监听端口')).to_be_visible()
-    dns_port.fill('25353')
+    dns_port.fill('15353')
     settings.get_by_role('link', name='DNS 设置', exact=True).click()
     expect(settings.get_by_text('过滤默认线路 DNS 应答中的 IPv6 地址', exact=True)).to_be_visible()
     expect(settings.get_by_role('checkbox')).not_to_be_checked()
-    state['_configure_error'] = 'DNS listener port 25353 is in use'
+    state['_configure_error'] = 'DNS listener port 15353 is in use'
     apply(page)
-    expect(page.get_by_text('DNS 监听端口 25353 已被占用。已恢复原设置。')).to_be_visible()
+    expect(page.get_by_text('DNS 监听端口 15353 已被占用。已恢复原设置。')).to_be_visible()
     expect(dns_port).to_be_visible()
-    expect(dns_port).to_have_value('25353')
+    expect(dns_port).to_have_value('15353')
     dns_port.fill('25354')
     state.pop('error')
+    backend.select_option('nginx-game')
+    expect(backend).to_have_value('nginx-game')
     backend.select_option('nginx')
     state['_configure_error'] = 'missing_nginx'
     apply(page)
@@ -617,7 +619,7 @@ def check_listener_settings(browser, theme):
     expect(settings.get_by_text('默认 DNS　25354 TCP/UDP')).to_be_visible()
     assert all(set(req) == {'extra'} for req in requests), requests
     assert [json.loads(req['extra']) for req in requests] == (
-        [{'dns_port': '25353'}, {'dns_port': '25354', 'http_backend': 'nginx'}] +
+        [{'dns_port': '15353'}, {'dns_port': '25354', 'http_backend': 'nginx'}] +
         [{'dns_port': '25354', 'http_backend': 'nginx', 'nginx_path': value}
          for value in ['/tmp/nginx', '/opt/sbin/nginx', '/opt/sbin/nginx', '/opt/sbin/nginx']]
     ), requests

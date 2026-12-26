@@ -66,7 +66,7 @@ write_firewall bypass > "$RUNDIR/bypass.nft"
 check_nft_rules rules.nft
 check_nft_rules bypass.nft
 echo trial > "$RUNDIR/instance"
-exec "$DATA/supervise" trial "$lan_ip" redirect '' '' '' 1 http 15353 18080 uhttpd '' "$deployment" "$lan_dev"
+exec "$DATA/supervise" trial "$lan_ip" redirect '' '' '' 1 http 25353 18080 uhttpd '' "$deployment" "$lan_dev"
 SH
 start() {
 	chroot "$root" sh /tmp/start "$1" "192.168.10.$2" &
