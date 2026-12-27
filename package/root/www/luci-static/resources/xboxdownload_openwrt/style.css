@@ -718,3 +718,66 @@ html[data-argon-mode="dark"] #modal_overlay .xb-nat-modal {
 	.xb-app .xb-node-table .xb-rate { white-space: normal; }
 	.xb-app :is(input, select, textarea, button) { max-width: 100%; }
 }
+
+.xb-app .xb-proxy {
+	--xp-line: color-mix(in srgb, currentColor 12%, transparent);
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 46rem;
+	margin-inline: auto;
+	padding: 1.25rem 1rem 1.75rem;
+	line-height: 1.55;
+	overflow-wrap: anywhere;
+}
+.xb-app .xb-proxy-head {
+	display: flex;
+	align-items: center;
+	gap: .75rem;
+	margin-bottom: 1.1rem;
+}
+.xb-app .xb-proxy-head .cbi-button { margin-left: auto; }
+.xb-app .xb-proxy [role="radiogroup"] {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: .5rem;
+	margin-bottom: .75rem;
+}
+.xb-app .xb-proxy .cbi-radio {
+	display: inline-flex;
+	align-items: center;
+	gap: .2rem;
+}
+.xb-app .xb-pair {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: .65rem;
+	padding: .95rem 0;
+	border-bottom: 1px solid var(--xp-line);
+}
+.xb-app .xb-pair > span { opacity: .78; flex-shrink: 0; }
+.xb-app .xb-pair > div { text-align: end; min-width: 0; font-weight: 500; }
+.xb-app .xb-proxy details { margin: 1rem 0; }
+.xb-app .xb-proxy summary { cursor: pointer; }
+.xb-app .xb-proxy pre { white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; }
+.xb-app .xb-proxy p { margin: 1rem 0 0; }
+.xb-app .xb-proxy .xb-proxy-save { display: block; margin: 1rem 0 0 auto; }
+#view:has(.xb-app #cbi-xboxdownload-settings:not([hidden]) [data-tab="proxy"][data-tab-active="true"]) > .cbi-page-actions { display: none; }
+@media (max-width: 767px) {
+	.xb-app #cbi-xboxdownload-settings .xb-proxy { padding: .5rem .85rem .75rem; }
+	.xb-app #cbi-xboxdownload-settings .cbi-tabmenu {
+		display: flex;
+		gap: .22rem;
+		padding-inline: .4rem;
+		flex-wrap: wrap;
+	}
+	.xb-app #cbi-xboxdownload-settings .cbi-tabmenu > li {
+		flex: 1 0 auto;
+		text-align: center;
+		font-size: .78rem;
+	}
+	.xb-app #cbi-xboxdownload-settings .cbi-tabmenu > li > a { padding-inline: .24rem; }
+	.xb-app #cbi-xboxdownload-settings .xb-proxy .xb-proxy-save { width: 100% !important; }
+	.xb-app #cbi-xboxdownload-settings .xb-proxy-head { gap: .35rem; }
+}

@@ -8,13 +8,14 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     home = root/'etc/openclash'
     home.mkdir(parents=True)
-    provider = root/'run/mihomo/xbox.yaml'
+    provider = root/'run/mihomo/selected.yaml'
     mirror = home/'xboxdownload_openwrt.yaml'
     script = (source/'common.sh').read_text().replace('. "$DATA/mihomo.sh"', ':')
     script += '\n' + (source/'mihomo.sh').read_text().replace('/proc/', tmp+'/proc/')
     script = script.replace('/etc/openclash', str(home)).replace('/etc/nikki/run', tmp+'/nikki')
     script += '''
 RUNDIR=$1/run
+UPDATE_HISTORY=$1/history
 RULE_DATA=$1
 shift
 json_add_object() { :; }
@@ -36,6 +37,12 @@ json_add_string() { printf '%s=%s\\n' "$1" "$2"; }
     assert b'NETWORK,UDP' in inactive and b'SRC-IP' not in inactive
     call('refresh_mihomo', '192.168.1.2,192.168.1.3')
     assert not mirror.exists()
+    manual = root/'run/mihomo/xbox.yaml'
+    assert manual.read_bytes() == inactive
+    call('mirror_mihomo', 'manual', 'on')
+    assert manual.read_bytes() == provider.read_bytes()
+    call('mirror_mihomo', 'manual', 'off')
+    assert manual.read_bytes() == inactive
     lines = provider.read_text().splitlines()
     targets = {r.split()[1] for r in domains.read_text().splitlines() if r.endswith('.xboxlive.cn')}
     assert len(lines) == 1 + 2 * len(targets)

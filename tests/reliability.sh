@@ -293,10 +293,10 @@ instance=$(cat "$run/instance")
 wait_value "$run/ready" "$instance"
 [ "$(stat -c %a "$run")" = 711 ]
 for attempt in $(seq 1 25); do
-	grep -Fq 'SRC-IP-CIDR,192.0.2.2/32' "$run/mihomo/xbox.yaml" && break
+	grep -Fq 'SRC-IP-CIDR,192.0.2.2/32' "$run/mihomo/selected.yaml" && break
 	sleep 0.2
 done
-grep -Fq 'SRC-IP-CIDR,192.0.2.2/32),(NETWORK,TCP),(DST-PORT,80),(DOMAIN,assets1.xboxlive.cn)' "$run/mihomo/xbox.yaml"
+grep -Fq 'SRC-IP-CIDR,192.0.2.2/32),(NETWORK,TCP),(DST-PORT,80),(DOMAIN,assets1.xboxlive.cn)' "$run/mihomo/selected.yaml"
 chroot "$root" /usr/libexec/rpcd/xboxdownload_openwrt call mihomo_status | python3 -c '
 import json, sys
 status = json.load(sys.stdin)

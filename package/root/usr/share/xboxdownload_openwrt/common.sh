@@ -505,7 +505,7 @@ refresh_mihomo() {
 		diagnostic_log "${token:-}" event 'Could not update local Mihomo rules'
 		publish_mihomo || return 0
 	}
-	for core in openclash nikki; do
+	for core in openclash nikki manual; do
 		mirror_mihomo "$core" || diagnostic_log "${token:-}" event "Could not refresh $core provider"
 	done
 	return 0

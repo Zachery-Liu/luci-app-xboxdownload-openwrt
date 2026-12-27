@@ -85,21 +85,26 @@ def configure_reply(state, call, requests):
             data.pop('service_log', None)
         if args.get('check_conflict') == 0:
             data.pop('dns_nat_conflict', None)
-    elif method == 'passwall_status':
-        data = dict(managed=state.get('_pw', 0), revision='fixture', engine='sing-box', node='myshunt',
-                    sources='192.168.1.2/32', domains='assets1.xboxlive.cn')
-    elif method == 'passwall_sync':
-        assert args['revision'] == 'fixture'
-        state['_pw'] = int(args['action'] == 'apply')
-        data = {'error': ''}
+    elif method in ('passwall_status', 'passwall2_status'):
+        key = '_pw2' if method == 'passwall2_status' else '_pw'
+        data = dict(managed=state.get(key, 0), revision=method.split('_')[0], engine='sing-box',
+                    node='myshunt', sources='192.168.1.2/32', domains='assets1.xboxlive.cn')
+        if state.get('_missing') == key:
+            data = dict(managed=0, error='missing')
+    elif method in ('passwall_sync', 'passwall2_sync'):
+        assert args['revision'] == method.split('_')[0]
+        if not state.get('_pw_error'):
+            state['_pw2' if method == 'passwall2_sync' else '_pw'] = int(args['action'] == 'apply')
+        data = {'job': 'test0001'}
     elif method == 'mihomo_status':
-        data = {'count': 4, 'instances': [{'name': 'openclash', 'home': '/etc/openclash',
+        data = {'count': 4, 'automatic': {'openclash': 'active'} if state.get('_sync') == 'on' else {}, 'instances': [{'name': 'openclash', 'home': '/etc/openclash',
                 'config': '/etc/openclash/active.yaml', 'state': state.get('_sync', 'absent')},
                 {'name': 'mihomo', 'home': '/opt/core', 'config': '/opt/profile.yaml'}]}
     elif method == 'mihomo_sync':
         assert args['core'] == 'openclash'
-        state['_sync'] = args['action']
-        data = {'error': ''}
+        if not state.get('_mh_error'):
+            state['_sync'] = args['action']
+        data = {'job': 'test0001'}
     elif method in ('rules_status', 'rules_apply'):
         data = {'version': '0', 'previous': '0', 'auto': 0, 'busy': 0, 'code': 0}
     elif method == 'update_status':
@@ -150,7 +155,7 @@ def configure_reply(state, call, requests):
         assert args['job'] == 'test0001'
         if state.pop('_configure_status_timeout', False):
             return {'jsonrpc': '2.0', 'id': call['id'], 'result': [7]}
-        data = {'pending': True} if state.pop('_pending_apply', False) else {'error': ''}
+        data = {'pending': True} if state.pop('_pending_apply', False) else {'error': state.pop('_pw_error', '') or state.pop('_mh_error', '')}
     elif method == 'dns_trace_start':
         assert args['address'] == '192.168.1.156'
         state['_trace_active'] = True
@@ -639,6 +644,80 @@ def check_listener_settings(browser, theme):
     page.close()
 
 
+def check_proxy_settings(browser, theme):
+    page = browser.new_page(viewport={'width': 390, 'height': 844})
+    state = initial.copy()
+    serve_luci(page, theme, state, [], [])
+    page.goto(base_url + '/settings')
+    page.locator('#cbi-xboxdownload-settings').get_by_role('link', name='兼容模式').click()
+    panel = page.locator('.xb-proxy')
+    def button(name):
+        return panel.get_by_role('button', name=name, exact=True)
+    expect(panel.get_by_text('兼容模式（试验性）', exact=True)).to_be_visible()
+    def mode(name):
+        return panel.get_by_role('radio', name=name, exact=True)
+    expect(mode('关闭')).to_be_checked()
+    mode('PassWall').check()
+    expect(panel.get_by_text('待启用', exact=True)).to_be_visible()
+    panel.get_by_text('查看路由片段', exact=True).click()
+    route = json.loads(panel.locator('pre').inner_text())
+    assert route['outbound'] == 'direct' and route['network'] == 'tcp' and route['port'] == 80
+    assert route['domain'] == ['assets1.xboxlive.cn'] and route['source_ip_cidr'] == ['192.168.1.2/32']
+    assert not state.get('_pw')
+    button('启用兼容模式').click()
+    page.get_by_role('button', name='确认写入').click()
+    expect(panel.get_by_text('PassWall 已应用分流规则。')).to_be_visible()
+    state['_pw_error'] = 'restored'
+    mode('关闭').check()
+    button('关闭兼容模式').click()
+    expect(panel.get_by_text('应用失败，已恢复原配置。')).to_be_visible()
+    expect(mode('PassWall')).to_be_checked()
+    mode('关闭').check()
+    button('关闭兼容模式').click()
+    expect(panel.get_by_text('已关闭', exact=True)).to_be_visible()
+    assert not state['_pw']
+    mode('PassWall').check()
+    version = panel.get_by_role('combobox', name='代理版本')
+    version.select_option(label='PassWall 2')
+    button('启用兼容模式').click()
+    expect(page.get_by_text('使用本地规则集，不添加全局 DNS 规则。', exact=False)).to_be_visible()
+    page.get_by_role('button', name='确认写入').click()
+    expect(panel.get_by_text('PassWall 2 已应用分流规则。')).to_be_visible()
+    expect(version).to_be_disabled()
+    assert state['_pw2'] and not state['_pw']
+    mode('关闭').check()
+    button('关闭兼容模式').click()
+    expect(panel.get_by_text('已关闭', exact=True)).to_be_visible()
+    assert not state['_pw2'] and not state['_pw']
+    mode('Mihomo').check()
+    expect(panel.get_by_text('查看接入配置')).to_have_count(0)
+    instance = panel.get_by_role('combobox', name='代理实例')
+    instance.select_option('manual')
+    panel.get_by_text('查看接入配置').click()
+    expect(panel.get_by_text('/opt/profile.yaml', exact=False)).to_be_visible()
+    instance.select_option('openclash')
+    state['_mh_error'] = 'restored'
+    button('启用兼容模式').click()
+    expect(panel.get_by_text('应用失败，已恢复原配置。')).to_be_visible()
+    expect(mode('关闭')).to_be_checked()
+    mode('Mihomo').check()
+    button('启用兼容模式').click()
+    expect(panel.get_by_text('OpenClash 已加载直连规则。')).to_be_visible()
+    mode('关闭').check()
+    button('关闭兼容模式').click()
+    expect(panel.get_by_text('已关闭', exact=True)).to_be_visible()
+    assert state['_sync'] == 'off'
+    state['_missing'] = '_pw'
+    button('重新检测').click()
+    expect(panel.get_by_text('OpenClash 已加载直连规则。')).to_have_count(0)
+    expect(panel.get_by_text('已关闭兼容模式。')).to_have_count(0)
+    mode('PassWall').check()
+    expect(version).to_have_count(0)
+    expect(panel.get_by_text('PassWall 2  ·  sing-box  ·  myshunt')).to_be_visible()
+    assert panel.evaluate('node => node.scrollWidth <= node.clientWidth')
+    page.close()
+
+
 def check_about(browser, theme):
     page = browser.new_page(viewport={'width': 320, 'height': 800})
     state = initial.copy()
@@ -653,21 +732,7 @@ def check_about(browser, theme):
     notes = about.get_by_role('region', name='更新说明')
     timestamps = about.locator('time')
     expect(about.get_by_role('heading', name='Xbox 下载助手（OpenWrt）')).to_be_visible()
-    about.get_by_role('button', name='检测 PassWall').click()
-    expect(about.get_by_text('目标节点　sing-box · myshunt', exact=True)).to_be_visible()
-    about.get_by_text('只查看路由片段（不写入 PassWall）', exact=True).click()
-    route = json.loads(about.locator('pre').filter(has_text='source_ip_cidr').inner_text())
-    assert route['outbound'] == 'direct' and route['network'] == 'tcp' and route['port'] == 80
-    assert route['domain'] == ['assets1.xboxlive.cn'] and route['source_ip_cidr'] == ['192.168.1.2/32']
-    about.get_by_role('button', name='追加助手分流规则').click()
-    expect(about.get_by_text('助手规则已保存。', exact=False)).to_be_visible()
-    about.get_by_role('button', name='检测 PassWall').click()
-    about.get_by_role('button', name='移除助手分流规则').click()
-    expect(about.get_by_text('助手规则已移除。', exact=False)).to_be_visible()
-    expect(about.get_by_text('启动配置　/opt/profile.yaml', exact=True)).to_be_visible()
-    about.get_by_role('button', name='开启规则文件同步').click()
-    about.get_by_role('button', name='关闭规则文件同步').click()
-    expect(about.get_by_role('button', name='开启规则文件同步')).to_be_visible()
+    expect(about.get_by_text('兼容模式（试验性）', exact=True)).to_have_count(0)
     expect(about.get_by_role('link', name='Zachery Liu')).to_have_attribute('href', 'https://github.com/Zachery-Liu')
     expect(about.get_by_role('link', name='AGPL-3.0-only')).to_have_attribute('href', project + '/blob/main/LICENSE')
     expect(about.get_by_role('link', name=project, exact=True)).to_have_attribute('href', project)
@@ -1257,6 +1322,8 @@ with sync_playwright() as playwright:
     print('PASS: listener settings are reachable from the service error and retain a rejected draft')
     check_device_address_change(browser, bootstrap)
     print('PASS: service address notice is independent and a confirmed device move keeps the full draft profile')
+    check_proxy_settings(browser, bootstrap)
+    print('PASS: choose, enable and disable PassWall and Mihomo under Settings')
     check_about(browser, bootstrap)
     print('PASS: About shows update times and release notes directly, confirms upgrades and reconnects during installation')
     check_ipk_about(browser, bootstrap)

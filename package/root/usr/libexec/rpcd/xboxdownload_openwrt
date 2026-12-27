@@ -422,10 +422,44 @@ configure_settings() {
 	result "$rollback_error"
 }
 
+mihomo_settings() {
+	local core='' action='' rc
+	json_get_var core core && json_get_var action action || { result invalid; return; }
+	case "$action" in on|off) ;; *) result invalid; return ;; esac
+	. "$DATA/mihomo.sh"
+	. "$DATA/mihomo-auto.sh"
+	case "$core" in
+		manual) with_service_lock mirror_mihomo manual "$action" && result '' || result failed; return ;;
+		openclash|nikki) ;;
+		*) result invalid; return ;;
+	esac
+	with_service_lock mh_transaction "$core" "$action" >/dev/null 2>&1
+	rc=$?
+	case "$rc" in
+		0) result '' ;;
+		10) result profile ;;
+		11) result restored ;;
+		12) result rollback ;;
+		13) result controller ;;
+		*) result failed ;;
+	esac
+}
+
 configuration_worker() {
 	local job=$1
 	if json_load "$(cat "$job/request")"; then
-		configure_settings
+		case "$2" in
+			mihomo) mihomo_settings ;;
+			passwall|passwall2)
+				local action='' revision=''
+				json_get_var action action
+				json_get_var revision revision
+				case "$action" in
+					apply|remove) sh "$DATA/passwall.sh" "$action" "$revision" "$2" ;;
+					*) result invalid ;;
+				esac ;;
+			*) configure_settings ;;
+		esac
 	else
 		result invalid
 	fi > "$job/result.tmp"
@@ -468,8 +502,8 @@ configure() (
 	printf '%s\n' "$request" > "$job/request" || { result save; return; }
 	json_get_var background background
 	# The worker inherits the transaction lock and owns the rollback even if rpcd kills its caller.
-	"$0" worker "$job" </dev/null >/dev/null 2>&1 &
-	if [ "$background" = 1 ]; then
+	"$0" worker "$job" "${2:-settings}" </dev/null >/dev/null 2>&1 &
+	if [ "$background" = 1 ] || [ "$2" = mihomo ] || [ "$2" = passwall ] || [ "$2" = passwall2 ]; then
 		json_init
 		json_add_string job "${job##*/}"
 		json_dump
@@ -798,20 +832,18 @@ probe() {
 }
 
 case "$1:$2" in
-	list:) echo '{"status":{"logs":"","check_conflict":1},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"dns_trace_start":{"address":""},"dns_trace_status":{"job":""},"nat_diagnostics":{"address":""},"passwall_status":{},"passwall_sync":{"action":"","revision":""},"mihomo_status":{},"mihomo_sync":{"core":"","action":""},"rules_status":{},"rules_apply":{"action":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
+	list:) echo '{"status":{"logs":"","check_conflict":1},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"dns_trace_start":{"address":""},"dns_trace_status":{"job":""},"nat_diagnostics":{"address":""},"passwall_status":{},"passwall_sync":{"action":"","revision":""},"passwall2_status":{},"passwall2_sync":{"action":"","revision":""},"mihomo_status":{},"mihomo_sync":{"core":"","action":""},"rules_status":{},"rules_apply":{"action":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
 	call:status) status ;;
-	call:passwall_status) exec sh "$DATA/passwall.sh" status ;;
-	call:passwall_sync)
-		action='' revision=''
-		json_load "$(cat)" && json_get_var action action && json_get_var revision revision || { result invalid; exit; }
-		case "$action" in apply|remove) exec sh "$DATA/passwall.sh" "$action" "$revision" ;; *) result invalid ;; esac ;;
+	call:passwall_status|call:passwall2_status) exec sh "$DATA/passwall.sh" status "" "${2%_status}" ;;
+	call:passwall_sync|call:passwall2_sync)
+		request=$(cat)
+		json_load "$request" || { result invalid; exit; }
+		configure "$request" "${2%_sync}" ;;
 	call:mihomo_status) . "$DATA/mihomo.sh"; mihomo_status ;;
 	call:mihomo_sync)
-		. "$DATA/mihomo.sh"
-		core='' action=''
-		json_load "$(cat)" && json_get_var core core && json_get_var action action || { result invalid; exit; }
-		case "$action" in on|off) ;; *) result invalid; exit ;; esac
-		if with_service_lock mirror_mihomo "$core" "$action"; then result ''; else result failed; fi ;;
+		request=$(cat)
+		json_load "$request" || { result invalid; exit; }
+		configure "$request" mihomo ;;
 	call:rules_status) exec sh "$DATA/subscription.sh" status ;;
 	call:rules_apply)
 		action=
@@ -850,6 +882,6 @@ case "$1:$2" in
 		json_load "$(cat)" || { result invalid; exit; }
 		"$2"
 		;;
-	worker:*) configuration_worker "$2" ;;
+	worker:*) configuration_worker "$2" "$3" ;;
 	*) exit 1 ;;
 esac

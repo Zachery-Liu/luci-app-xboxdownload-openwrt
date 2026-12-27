@@ -141,133 +141,6 @@ async function renderLog() {
 const ruleStatus = rpc.declare({ object, method: 'rules_status', reject: true });
 const ruleApply = rpc.declare({ object, method: 'rules_apply', params: ['action'], reject: true });
 
-const passwallStatus = rpc.declare({ object, method: 'passwall_status', reject: true });
-const passwallSync = rpc.declare({ object, method: 'passwall_sync', params: ['action', 'revision'], reject: true });
-
-function passwallPanel(writable) {
-	const check = button('检测 PassWall', 'neutral');
-	const report = E('div', { style: 'overflow-wrap:anywhere' });
-	const actions = E('div', { class: 'xb-row' });
-	const messages = {
-		missing: '没有找到 PassWall 配置。',
-		busy: '配置正在修改、有待提交的设置或存在临时覆盖。请先处理后重新检测。',
-		unsupported: '需要 PassWall 当前 TCP 节点为支持来源地址的 Xray 或 sing-box 分流节点。不会代为切换。',
-		inactive: '没有可用的下载规则。请启动助手并启用设备。',
-		conflict: '同名配置已存在或助手规则被手动修改，已停止写入。',
-		changed: '分流节点已切换。请先移除旧节点上的助手规则。',
-		dns: '检测到内核 DNS 分流，可能影响其他设备的域名解析，已停止写入。',
-		stale: '设备、规则或 PassWall 配置已变化，请重新检测。',
-		failed: '配置检查或写入失败，未应用更改。'
-	};
-	async function inspect(action, revision) {
-		check.disabled = true;
-		actions.replaceChildren();
-		try {
-			const r = action ? await passwallSync(action, revision) : await passwallStatus();
-			report.replaceChildren();
-			if (r.error) report.textContent = messages[r.error] || messages.failed;
-			else if (action) {
-				report.textContent = (action === 'apply' ? '助手规则已保存。' : '助手规则已移除。') +
-					'请在 PassWall 中应用配置使其生效。';
-				return;
-			} else {
-				report.append(E('p', {}, '目标节点　' + (r.engine === 'xray' ? 'Xray' : 'sing-box') + ' · ' + r.node),
-					E('p', {}, '设备　' + r.sources), E('p', {}, 'TCP 80　' + r.domains));
-			}
-			if (r.sources && r.domains && !action) {
-				const source = r.sources.split(' '), domains = r.domains.split(' ');
-				const route = r.engine === 'xray'
-					? { type: 'field', inboundTag: ['tcp_redir'], source, network: 'tcp', port: '80',
-						domain: domains.map(d => 'full:' + d), outboundTag: 'direct' }
-					: { source_ip_cidr: source, network: 'tcp', port: 80, domain: domains, action: 'route', outbound: 'direct' };
-				report.append(E('details', {}, [E('summary', {}, '只查看路由片段（不写入 PassWall）'),
-					E('p', {}, '供自管内核配置使用。核对入口和直连出站标签，合并到现有 ' +
-						(r.engine === 'xray' ? 'routing.rules' : 'route.rules') + ' 的兜底规则之前。不要覆盖整个配置。'),
-					E('pre', { style: 'white-space:pre-wrap;overflow-wrap:anywhere' }, JSON.stringify(route, null, 2))]));
-			}
-			function add(label, op) {
-				const b = button(label, 'neutral');
-				b.disabled = !writable;
-				b.addEventListener('click', () => inspect(op, r.revision));
-				actions.append(b);
-			}
-			if (!r.error) add(r.managed ? '更新助手分流规则' : '追加助手分流规则', 'apply');
-			if (r.managed && !action) add('移除助手分流规则', 'remove');
-		} catch {
-			report.textContent = 'PassWall 操作未确认，请重新检测。';
-		} finally { check.disabled = false; }
-	}
-	check.addEventListener('click', () => inspect());
-	return E('section', { class: 'cbi-section' }, [
-		E('h3', {}, '透明代理共存（PassWall）'),
-		E('p', {}, '在现有分流规则末尾追加下载直连，原规则优先。同域名 HTTP 文件也会直连。部分版本会让其他设备对这些域名的 DNS 查询也走直连。若要保持 DNS 不变，请只查看路由片段，不写入分流规则。'),
-		E('p', {}, '手动同步，不重启代理。设备或域名变化后需重新同步，停用或卸载前请移除规则。每次写入后需在 PassWall 中应用。'),
-		check, report, actions
-	]);
-}
-
-const mihomoStatus = rpc.declare({ object, method: 'mihomo_status', reject: true });
-const mihomoSync = rpc.declare({ object, method: 'mihomo_sync', params: ['core', 'action'], reject: true });
-
-function proxyPanel(writable) {
-	const info = E('div', { style: 'overflow-wrap:anywhere' });
-	const refresh = button('重新检测', 'neutral');
-	const runtime = '/var/run/xboxdownload_openwrt/mihomo/xbox.yaml';
-	const filename = 'xboxdownload_openwrt.yaml';
-	const names = { openclash: 'OpenClash', nikki: 'Nikki' };
-	const snippet = path => E('pre', { style: 'white-space:pre-wrap;overflow-wrap:anywhere' },
-		'rule-providers:\n  xboxdownload:\n    type: file\n    behavior: classical\n    format: yaml\n    path: ' + path +
-		'\nrules:\n  - RULE-SET,xboxdownload,DIRECT');
-	async function detect() {
-		refresh.disabled = true;
-		try {
-			const result = await mihomoStatus();
-			info.replaceChildren(E('p', {}, '本地已生成 ' + result.count + ' 条直连规则。此数量不代表代理已加载。'));
-			const instances = result.instances || [];
-			if (!instances.length) info.append(E('p', {}, '未检测到运行中的 Mihomo。可按下方说明手动接入。'));
-			for (const item of instances) {
-				info.append(E('strong', {}, names[item.name] || 'Mihomo'),
-					E('p', {}, '工作目录　' + (item.home || '未知')),
-					E('p', {}, '启动配置　' + (item.config || '未知或由参数传入')));
-				if (!names[item.name]) continue;
-				const enabled = item.state === 'on';
-				info.append(E('p', {}, '规则文件　' + item.home + '/' + filename));
-				if (item.state === 'conflict') {
-					info.append(E('p', {}, '已有同名文件，已跳过。请使用手动接入。'));
-					continue;
-				}
-				const toggle = button(enabled ? '关闭规则文件同步' : '开启规则文件同步', 'neutral');
-				toggle.disabled = !writable;
-				toggle.addEventListener('click', async () => {
-					toggle.disabled = true;
-					try {
-						const r = await mihomoSync(item.name, enabled ? 'off' : 'on');
-						if (r.error) throw new Error();
-						await detect();
-					} catch {
-						toggle.disabled = false;
-						info.append(E('p', {}, '同步失败，请确认助手已启动、目录可写且无同名文件。'));
-					}
-				});
-				info.append(toggle, E('p', {}, '开启同步后，在' + names[item.name] +
-					' 的持久覆写中合并以下内容。保留原有规则，把直连项放到兜底规则之前。'), snippet('./' + filename));
-			}
-		} catch {
-			info.replaceChildren(E('p', {}, '检测失败，请重试。'));
-		} finally { refresh.disabled = false; }
-	}
-	refresh.addEventListener('click', detect);
-	detect();
-	return E('section', { class: 'cbi-section' }, [
-		E('h3', {}, '透明代理共存（Mihomo）'),
-		E('p', {}, '仅匹配已启用设备的 IPv4、Xbox 下载域名和 TCP 80。同域名的普通 HTTP 文件也会直连。同步只更新规则文件，不修改代理配置。'),
-		info, refresh,
-		E('details', {}, [E('summary', {}, '手动接入或自定义目录'),
-			E('p', {}, '将规则文件所在目录加入内核 SAFE_PATHS，保留原有目录。合并以下配置，首次接入需重新加载代理。'),
-			snippet(runtime), link(project + '/blob/main/docs/transparent-proxy.md', '接入与验证说明')])
-	]);
-}
-
 function rulePanel(writable) {
 	const info = E('p');
 	const controls = E('div', { class: 'xb-row xb-update-actions' });
@@ -362,7 +235,7 @@ return baseclass.extend({
 				E('div', { class: 'xb-row xb-update-actions' }, [check, install, download, switchToGitHub, reload, logToggle]),
 				istoreNote, ipkNote, message
 			]),
-			logs, releaseNotes, rulePanel(writable), proxyPanel(writable), passwallPanel(writable)
+			logs, releaseNotes, rulePanel(writable)
 		]);
 		let release, busy = false, tracking = false, timer, failures = 0;
 		let isIpk = false, istoreManaged = false;

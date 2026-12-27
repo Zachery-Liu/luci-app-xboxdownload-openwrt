@@ -422,7 +422,7 @@ prepare_runtime_directory() {
 start_service() {
 	local validation token backend nginx_binary='' dns_ipv6='' use_default_upstream
 	prepare_runtime_directory || { report_error 'Could not prepare the runtime directory'; return 1; }
-	[ -s "$RUNDIR/mihomo/xbox.yaml" ] || with_service_lock refresh_mihomo
+	[ -s "$RUNDIR/mihomo/selected.yaml" ] || with_service_lock refresh_mihomo
 	rm -f "$RUNDIR/error"
 	load_settings
 	[ "$enabled" = 1 ] || return 0

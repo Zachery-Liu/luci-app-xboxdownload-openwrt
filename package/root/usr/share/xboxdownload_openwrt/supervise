@@ -612,6 +612,11 @@ monitor_services() {
 		if [ "$intercepting" = 1 ]; then
 			with_service_lock publish_upstream_state "$active_upstream_state"
 			refresh_https_origins
+			if [ -f "$UPDATE_HISTORY/mihomo-openclash" ] || [ -f "$UPDATE_HISTORY/mihomo-nikki" ]; then
+				. "$DATA/mihomo.sh"
+				. "$DATA/mihomo-auto.sh"
+				mh_reconcile
+			fi
 			if [ "$mode" = redirect ] && [ -e "$RUNDIR/redirect-dns-pending" ]; then
 				with_service_lock sync_redirect_dns reload
 			fi

@@ -23,8 +23,7 @@ valid_mihomo_provider() {
 		}' "$1"
 }
 
-# Only the local proxy profile opts in by referencing this file. Never change
-# another service's configuration, resolver or controller settings.
+# The private snapshot is shared by opt-in integrations. No launcher reads it directly.
 publish_mihomo() (
 	local dir="$RUNDIR/mihomo" tmp
 	mkdir -p "$dir" && chmod 0755 "$dir" || exit 1
@@ -55,8 +54,8 @@ publish_mihomo() (
 		printf '%s\n' '  - "AND,((NETWORK,TCP),(NETWORK,UDP))"' >> "$tmp" || exit 1
 	fi
 	valid_mihomo_provider "$tmp" || exit 1
-	if cmp -s "$tmp" "$dir/xbox.yaml"; then exit 0; fi
-	chmod 0644 "$tmp" && mv -f "$tmp" "$dir/xbox.yaml"
+	if cmp -s "$tmp" "$dir/selected.yaml"; then exit 0; fi
+	chmod 0644 "$tmp" && mv -f "$tmp" "$dir/selected.yaml"
 )
 
 # Mirroring is opt-in. Only update files bearing our ownership header in
@@ -83,7 +82,27 @@ mihomo_file_state() {
 	fi
 }
 
+# Keep the private device snapshot separate from the opt-in public provider.
+manual_mihomo() (
+	local dir="$RUNDIR/mihomo" flag="$UPDATE_HISTORY/mihomo-local" tmp
+	mkdir -p "$dir" || exit 1
+	tmp=$(mktemp "$dir/.manual.XXXXXX") || exit 1
+	trap 'rm -f "$tmp"' EXIT
+	if [ "$1" = on ] || { [ "$1" = refresh ] && [ -f "$flag" ]; }; then
+		cat "$dir/selected.yaml" > "$tmp" || exit 1
+	else
+		printf '%s\n' 'payload:' '  - "AND,((NETWORK,TCP),(NETWORK,UDP))"' > "$tmp" || exit 1
+	fi
+	valid_mihomo_provider "$tmp" && chmod 0644 "$tmp" || exit 1
+	if ! cmp -s "$tmp" "$dir/xbox.yaml"; then mv -f "$tmp" "$dir/xbox.yaml" || exit 1; fi
+	case "$1" in
+		on) mkdir -p "$UPDATE_HISTORY" && touch "$flag" ;;
+		off) rm -f "$flag" ;;
+	esac
+)
+
 mirror_mihomo() (
+	if [ "$1" = manual ]; then manual_mihomo "$2"; exit $?; fi
 	local home file tmp state action=${2:-refresh}
 	home=$(mihomo_home "$1") || exit 1
 	file="$home/xboxdownload_openwrt.yaml"
@@ -97,7 +116,7 @@ mirror_mihomo() (
 	trap 'rm -f "$tmp"' EXIT
 	printf '# xboxdownload_openwrt v1 %s\n' "$action" > "$tmp" || exit 1
 	if [ "$action" = on ]; then
-		cat "$RUNDIR/mihomo/xbox.yaml" >> "$tmp" || exit 1
+		cat "$RUNDIR/mihomo/selected.yaml" >> "$tmp" || exit 1
 	else
 		printf '%s\n' 'payload:' '  - "AND,((NETWORK,TCP),(NETWORK,UDP))"' >> "$tmp" || exit 1
 	fi
@@ -106,7 +125,8 @@ mirror_mihomo() (
 	if [ "$state" = absent ]; then
 		ln "$tmp" "$file" || exit 1
 	elif ! cmp -s "$tmp" "$file"; then
-		[ "$(mihomo_file_state "$file")" = "$state" ] && mv -f "$tmp" "$file" || exit 1
+		[ "$(mihomo_file_state "$file")" = "$state" ] && valid_mihomo_provider "$file" "$state" &&
+			mv -f "$tmp" "$file" || exit 1
 	fi
 )
 
@@ -141,6 +161,10 @@ mihomo_instances() {
 			/etc/nikki/run) name=nikki ;;
 			*) name=mihomo ;;
 		esac
+		if [ -n "${1:-}" ]; then
+			[ "$name" != "$1" ] || printf '%s|%s\n' "$proc" "$file"
+			continue
+		fi
 		json_add_object ""
 		json_add_string name "$name"
 		json_add_string home "$home"
@@ -153,12 +177,31 @@ mihomo_instances() {
 }
 
 mihomo_status() {
-	local count=0
+	local count=0 core home
 	json_init
-	[ ! -f "$RUNDIR/mihomo/xbox.yaml" ] || count=$(awk '/SRC-IP-CIDR/ {n++} END {print n+0}' "$RUNDIR/mihomo/xbox.yaml")
+	[ ! -f "$RUNDIR/mihomo/selected.yaml" ] || count=$(awk '/SRC-IP-CIDR/ {n++} END {print n+0}' "$RUNDIR/mihomo/selected.yaml")
 	json_add_int count "$count"
+	json_add_object synced
+	for core in openclash nikki; do
+		home=$(mihomo_home "$core")
+		if [ -f "$UPDATE_HISTORY/mihomo-$core" ]; then
+			json_add_string "$core" on
+		else
+			json_add_string "$core" "$(mihomo_file_state "$home/xboxdownload_openwrt.yaml")"
+		fi
+	done
+	if [ -f "$UPDATE_HISTORY/mihomo-local" ]; then json_add_string manual on; else json_add_string manual off; fi
+	json_close_object
+	json_add_object automatic
+	for core in openclash nikki; do
+		if [ -f "$UPDATE_HISTORY/mihomo-$core" ]; then
+			if [ -f "$RUNDIR/mihomo/$core.ready" ]; then json_add_string "$core" active
+			else json_add_string "$core" pending; fi
+		fi
+	done
+	json_close_object
 	json_add_array instances
-	mihomo_instances
+	mihomo_instances ''
 	json_close_array
 	json_dump
 }

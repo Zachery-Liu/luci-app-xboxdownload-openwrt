@@ -8,6 +8,7 @@
 'require xboxdownload_openwrt.speed as speedTest';
 'require xboxdownload_openwrt.devices as devicePicker';
 'require xboxdownload_openwrt.about as aboutPage';
+'require xboxdownload_openwrt.proxy as proxyPanel';
 'require xboxdownload_openwrt.backup as backupPanel';
 
 const getStatus = rpc.declare({
@@ -273,7 +274,10 @@ return view.extend({
 		settings.tab('routes', '默认线路');
 		settings.tab('dns', 'DNS 设置');
 		settings.tab('ports', '端口与后端');
+		settings.tab('proxy', '兼容模式');
 		settings.tab('config', '配置备份');
+		const proxy = proxyPanel.render(L.hasViewPermission() !== false);
+		settings.taboption('proxy', form.DummyValue, '_proxy').render = () => proxy.element;
 		const logSettings = settingsSection('logging', null, initial);
 		const serviceLogLimits = [8, 16, 32];
 		let serviceLogLimit = 32;
@@ -868,6 +872,12 @@ return view.extend({
 			updateRuntimePorts();
 			updateControls();
 		});
+		const proxyPane = settingsForm.querySelector('[data-tab-title][data-tab="proxy"]');
+		const refreshProxy = () => {
+			if (!settingsForm.hidden && proxyPane?.dataset.tabActive === 'true') proxy.refresh();
+		};
+		proxyPane?.addEventListener('cbi-tab-active', refreshProxy);
+		settingsForm.addEventListener('cbi-tab-active', refreshProxy);
 		const portsPane = settingsForm.querySelector('[data-tab-title][data-tab="ports"]');
 		function refreshVisibleDevices() {
 			if (updating || document.hidden) return;
