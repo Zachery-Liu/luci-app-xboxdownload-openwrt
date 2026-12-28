@@ -12,11 +12,14 @@ with TemporaryDirectory() as tmp:
     store = root/'history/rules'
     (data/'release-keys').mkdir(parents=True)
     (root/'run').mkdir()
-    run([sys.executable, '-I', 'rules/generate.py', tmp])
+    run([sys.executable, '-I', 'rules/generate.py', tmp, 'v1'])
+    legacy = (root/'payload').read_text()
+    run([sys.executable, '-I', 'rules/generate.py', tmp, 'v2'])
     run(['openssl', 'genrsa', '-out', root/'key', '2048'], stderr=subprocess.DEVNULL)
     run(['openssl', 'rsa', '-in', root/'key', '-pubout', '-out',
          data/'release-keys/xboxdownload-openwrt-release.pem'], stderr=subprocess.DEVNULL)
-    (data/'rules.awk').write_bytes((source/'rules.awk').read_bytes())
+    for name in ('rules.awk', 'samples', 'samples-v1', 'srv', 'domains', 'cdn-hosts', 'blocked'):
+        (data/name).write_bytes((source/name).read_bytes())
     script = (source/'common.sh').read_text()+'\n'+(source/'subscription.sh').read_text().split('active=0 previous=0 high=0',1)[1].split('mkdir -p "$RUNDIR" && chmod',1)[0]
     script = script.replace('/etc/xboxdownload_openwrt', str(root/'history')).replace('/usr/share/xboxdownload_openwrt', str(data)).replace('/var/run/xboxdownload_openwrt',str(root/'run')).replace('/var/lock/',tmp+'/')
     script += '''
@@ -27,9 +30,51 @@ transaction "$1"
 '''
     (root/'test.sh').write_text(script)
     payload = (root/'payload').read_text()
+    ns_sample = 'ctest-dl.p01.lp1.ctest.srv.nintendo.net/100m'
+    srv_queries = ('assets-srvs.xboxlive.com', 'assets-srvs-net.trafficmanager.net',
+                   'assets-srvs-apac.delivery.microsoft.com', 'assets-srvs-na.delivery.microsoft.com')
+    backups = ('5.xb.delivery.microsoft.com', 'assets1.xboxlive.com.edgesuite.net',
+               'cl-glcb907925.gcdn.co', 'fg.microsoft.map.fastly.net')
 
-    def sign(v, text=payload):
-        (root/'rules.txt').write_text(f'xbox-rules-v1 {v}\n'+text)
+    # Run the actual DNS writer and probe against the selected generation.
+    init = Path('package/root/etc/init.d/xboxdownload_openwrt').read_text()
+    rpc = Path('package/root/usr/libexec/rpcd/xboxdownload_openwrt').read_text()
+    runtime = (source/'common.sh').read_text()
+    runtime += init[init.index('write_dns() {'):init.index('write_device_dns() (')]
+    runtime += rpc[rpc.index('sample_table='):rpc.index('status() {')]
+    runtime += rpc[rpc.index('static_sample() {'):rpc.index('case "$1:$2" in\n\tlist:')]
+    runtime += '''
+write_redirect_dns() { :; }
+node_ip() { :; }
+node_family_supported() { :; }
+lock() { :; }
+json_get_vars() { :; }
+json_init() { :; }
+json_add_int() { :; }
+json_add_string() { :; }
+json_dump() { :; }
+ping_metrics() { :; }
+curl() { echo "$*" >&2; echo '206|93.184.216.20|0.01|100|100|0'; }
+lan_ip=192.168.1.1
+mode=$1
+global_ip=$2
+write_dns
+group=ns ip=93.184.216.20 sample=1
+probe
+static_sample main2 halo
+static_sample legacy2
+'''
+    runtime = runtime.replace('/etc/xboxdownload_openwrt', str(root/'history'))
+    runtime = runtime.replace('/usr/share/xboxdownload_openwrt', str(data))
+    runtime = runtime.replace('/var/run/xboxdownload_openwrt', str(root/'run'))
+    (root/'runtime.sh').write_text(runtime)
+
+    def settings(mode='redirect', ip=''):
+        result = subprocess.run(['sh', root/'runtime.sh', mode, ip], text=True, capture_output=True, check=True)
+        return result.stdout, result.stderr
+
+    def sign(v, text=payload, schema='v2'):
+        (root/'rules.txt').write_text(f'xbox-rules-{schema} {v}\n'+text)
         run(['openssl', 'dgst', '-sha256', '-sign', root/'key', '-out', root/'rules.sig', root/'rules.txt'])
 
     def check(action, code, version):
@@ -37,8 +82,12 @@ transaction "$1"
         assert rc == code, (rc, code, action)
         assert (store/'selection').read_text().split()[0] == str(version)
 
-    sign(100)
+    sign(100, legacy.replace('S ns /30m', 'S ns /old-file'), 'v1')
     check('sync',0,100)
+    dns, request = settings()
+    assert 'srv-host=assets-srvs-net.trafficmanager.net,assets1.xboxlive.cn,80,0,0' in dns
+    assert 'http://ctest-dl-lp1.cdn.nintendo.net/old-file' in request
+    assert 'assets2.xboxlive.cn/8/' in dns and 'dlassets2.xboxlive.cn/public/' in dns
     for name in ('domains','cdn-hosts'):
         assert (store/'v100'/name).read_bytes() == (source/name).read_bytes()
     check('sync',0,100)
@@ -46,13 +95,61 @@ transaction "$1"
     check('sync',5,100)
     sign(101,payload.replace('C ps_ip ', 'C forbidden '))
     check('sync',5,100)
+    for broken in (
+        payload.replace(f'S ns {ns_sample}', 'S ns /100m'),
+        payload.replace(f'S ns {ns_sample}', 'S ns gst.prod.dl.playstation.net/100m'),
+        payload.replace(f'S ns {ns_sample}', 'S ns ctest-dl.p01.lp1.ctest.srv.nintendo.net/../100m'),
+        payload + 'B 5.xb.delivery.microsoft.com 0.0.0.0\n',
+        payload + 'B login.live.com 0.0.0.0\n',
+        payload.replace('assets1.xboxlive.cn 80', 'assets1.xboxlive.cn 65536'),
+        payload.replace('assets1.xboxlive.cn 80', 'login.live.com 80'),
+        payload.replace('V assets-srvs.xboxlive.com assets1.xboxlive.cn 80\n', ''),
+        legacy,
+    ):
+        sign(101, broken)
+        check('sync',5,100)
     sign(101)
     (root/'run/instance').write_text('running')
     (root/'run/fail').touch()
     check('sync',6,100)
     check('sync',0,101)
+    for name in ('domains', 'cdn-hosts', 'samples', 'srv', 'blocked'):
+        assert (store/'v101'/name).read_bytes() == (source/name).read_bytes()
+    check('sync',0,101)
     check('rollback',0,100)
+    assert 'http://ctest-dl-lp1.cdn.nintendo.net/old-file' in settings()[1]
+    check('rollback',0,101)
     sign(99)
-    check('sync',8,100)
+    check('sync',8,101)
+    # Exercise a future policy without changing the shipped redirects.
+    backup = backups[0]
+    changed = payload.replace(f'R {backup} assets2.xboxlive.cn', f'B {backup} 0.0.0.0')
+    changed = changed.replace('assets1.xboxlive.cn 80', 'assets2.xboxlive.cn 8080')
+    changed = changed.replace(ns_sample, 'ctest-dl-lp1.cdn.nintendo.net/30m')
+    sign(102, changed)
+    check('sync',0,102)
+    dns, request = settings()
+    assert f'address=/{backup}/0.0.0.0\nlocal=/{backup}/' in dns
+    assert 'srv-host=assets-srvs-net.trafficmanager.net,assets2.xboxlive.cn,8080,0,0' in dns
+    assert '--resolve ctest-dl-lp1.cdn.nintendo.net:80:93.184.216.20' in request
+    assert 'http://ctest-dl-lp1.cdn.nintendo.net/30m' in request
+    dns, _ = settings('dns')
+    assert 'srv-host=' not in dns and backup not in dns
+    dns, _ = settings('dns', '93.184.216.30')
+    assert 'srv-host=' in dns and backup in dns
+    check('rollback',0,101)
+    dns, request = settings()
+    assert 'address=/' not in dns
+    assert {line for line in dns.splitlines() if line.startswith('srv-host=')} == {
+        f'srv-host={host},assets1.xboxlive.cn,80,0,0' for host in srv_queries
+    }
+    assert '--resolve ctest-dl.p01.lp1.ctest.srv.nintendo.net:80:93.184.216.20' in request
+    assert f'http://{ns_sample}' in request
+    assert '--range 0-1048575 --max-filesize 1048576' in request
+    redirects = dict(row.split() for row in (store/'v101/domains').read_text().splitlines())
+    selected = (root/'run/redirect-domains.25353').read_text().splitlines()
+    for host in backups:
+        assert host in selected and redirects[host] == 'assets2.xboxlive.cn'
     check('builtin',0,0)
-    print('PASS: signed updates, unchanged data, invalid signature/schema, restart failure, rollback and downgrade rejection')
+    assert settings() == (dns, request)
+    print('PASS: signed v1/v2 updates, DNS, SRV, sample addresses, rejection, restart failure and rollback')

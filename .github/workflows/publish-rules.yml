@@ -8,7 +8,10 @@ on:
       - 'rules/**'
       - 'package/root/usr/share/xboxdownload_openwrt/domains'
       - 'package/root/usr/share/xboxdownload_openwrt/cdn-hosts'
-      - 'package/root/usr/libexec/rpcd/xboxdownload_openwrt'
+      - 'package/root/usr/share/xboxdownload_openwrt/samples*'
+      - 'package/root/usr/share/xboxdownload_openwrt/srv'
+      - 'package/root/usr/share/xboxdownload_openwrt/blocked'
+      - 'package/root/usr/share/xboxdownload_openwrt/rules.awk'
 
 permissions:
   contents: read
@@ -23,6 +26,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: release
+    strategy:
+      fail-fast: false
+      # Both channels use second-resolution versions in the same client history.
+      max-parallel: 1
+      matrix:
+        schema: [v1, v2]
+    env:
+      SCHEMA: ${{ matrix.schema }}
     permissions:
       contents: write
     steps:
@@ -33,13 +44,13 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I tests/test-preview-rules.py
-          python3 -I rules/generate.py "$RUNNER_TEMP/new"
+          python3 -I rules/generate.py "$RUNNER_TEMP/new" "$SCHEMA"
           git fetch origin main
           git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || exit 1
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          git ls-remote origin refs/heads/rules-v1 > "$RUNNER_TEMP/previous"
+          git ls-remote origin refs/heads/rules-$SCHEMA > "$RUNNER_TEMP/previous"
           if test -s "$RUNNER_TEMP/previous"; then
-            git fetch origin refs/heads/rules-v1
+            git fetch origin refs/heads/rules-$SCHEMA
             git worktree add --detach "$RUNNER_TEMP/channel" FETCH_HEAD
             if tail -n +2 "$RUNNER_TEMP/channel/rules.txt" | cmp -s - "$RUNNER_TEMP/new/payload"; then
               echo "Rules unchanged" >> "$GITHUB_STEP_SUMMARY"
@@ -47,10 +58,10 @@ jobs:
             fi
           else
             git worktree add --detach --no-checkout "$RUNNER_TEMP/channel" HEAD
-            git -C "$RUNNER_TEMP/channel" switch --orphan rules-v1
+            git -C "$RUNNER_TEMP/channel" switch --orphan rules-$SCHEMA
           fi
           cd "$RUNNER_TEMP/channel"
-          echo "xbox-rules-v1 $(date +%s)" > rules.txt
+          echo "xbox-rules-$SCHEMA $(date +%s)" > rules.txt
           cat "$RUNNER_TEMP/new/payload" >> rules.txt
           cp "$RUNNER_TEMP/new/xbox-direct.txt" .
           awk -v out="$RUNNER_TEMP/new" -f "$GITHUB_WORKSPACE/package/root/usr/share/xboxdownload_openwrt/rules.awk" rules.txt
@@ -72,4 +83,4 @@ jobs:
           cd "$RUNNER_TEMP/channel"
           git add rules.txt rules.sig xbox-direct.txt
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Publish rules from $GITHUB_SHA"
-          git -C "$GITHUB_WORKSPACE" push origin "$(git rev-parse HEAD):refs/heads/rules-v1"
+          git -C "$GITHUB_WORKSPACE" push origin "$(git rev-parse HEAD):refs/heads/rules-$SCHEMA"

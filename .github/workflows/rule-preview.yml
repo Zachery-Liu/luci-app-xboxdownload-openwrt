@@ -11,8 +11,9 @@ on:
       - 'tests/test-preview-rules.py'
       - 'tests/check-upstreams.py'
       - 'package/root/usr/share/xboxdownload_openwrt/domains'
+      - 'package/root/usr/share/xboxdownload_openwrt/blocked'
       - 'package/root/usr/share/xboxdownload_openwrt/cdn-hosts'
-      - 'package/root/usr/libexec/rpcd/xboxdownload_openwrt'
+      - 'package/root/usr/share/xboxdownload_openwrt/samples'
   pull_request:
     paths: *rule_paths
 

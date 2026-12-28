@@ -500,6 +500,9 @@ chroot "$root" /usr/sbin/dnsmasq -k -C /dev/null --no-resolv --interface=br-xbte
 	--host-record=assets1.xboxlive.com,93.184.216.50,2001:db8:4::50 \
 	--host-record=assets2.xboxlive.com,93.184.216.50 --host-record=dlassets2.xboxlive.com,93.184.216.50 \
 	--host-record=5.xb.delivery.microsoft.com,93.184.216.50 \
+	--host-record=assets1.xboxlive.com.edgesuite.net,93.184.216.50 \
+	--host-record=cl-glcb907925.gcdn.co,93.184.216.50 \
+	--host-record=fg.microsoft.map.fastly.net,93.184.216.50 \
 	--addn-hosts=/tmp/recovered-cdn-hosts \
 	--host-record=assets1.xboxlive.cn,93.184.216.60,2001:db8:4::60 --pid-file=/tmp/system-dns.pid &
 system_dns=$!
@@ -565,7 +568,10 @@ nsenter -t "$xbox" -n dig +tries=1 +time=2 +noall +answer @192.0.2.1 assets1.xbo
 expect 192.0.0.8 "$xbox" @fe80::1%peer assets1.xboxlive.com A
 expect 192.0.0.8 "$xbox" @fd10::1 assets1.xboxlive.com A +tcp
 expect '' "$xbox" @2001:db8:1::1 assets1.xboxlive.com AAAA
-expect '0 0 80 assets1.xboxlive.com.' "$xbox" @fd10::1 assets-srvs.xboxlive.com SRV +tcp
+for srv_host in assets-srvs.xboxlive.com assets-srvs-net.trafficmanager.net \
+	assets-srvs-apac.delivery.microsoft.com assets-srvs-na.delivery.microsoft.com; do
+	expect '0 0 80 assets1.xboxlive.cn.' "$xbox" @fd10::1 "$srv_host" SRV +tcp
+done
 expect 93.184.216.20 "$xbox" @fd10::1 assets1.xboxlive.cn A
 expect 93.184.216.21 "$xbox" @fd10::1 assets2.xboxlive.cn A
 expect 93.184.216.10 "$xbox" @fd10::1 dlassets.xboxlive.cn A
@@ -633,6 +639,9 @@ done <<'EOF'
 assets2.xboxlive.com assets2.xboxlive.cn
 dlassets2.xboxlive.com dlassets2.xboxlive.cn
 5.xb.delivery.microsoft.com assets2.xboxlive.cn
+assets1.xboxlive.com.edgesuite.net assets2.xboxlive.cn
+cl-glcb907925.gcdn.co assets2.xboxlive.cn
+fg.microsoft.map.fastly.net assets2.xboxlive.cn
 EOF
 echo 'PASS: secondary download and SRV hosts redirect to the intended CDN host and preserve the request URI'
 rpc clear_logs </dev/null | python3 -c 'import json, sys; assert not json.load(sys.stdin)["error"]'

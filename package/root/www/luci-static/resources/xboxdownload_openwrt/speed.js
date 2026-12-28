@@ -25,15 +25,15 @@ const sources = {
 	ps: ['PlayStation 游戏下载 IP (cn)', 'ps', 4]
 };
 const targets = {
-	main: [sources.cn1[0], 'assets1.xboxlive.cn / Xbox 测试文件', 'Xbox CN1（assets1）测试文件'],
-	main2: [sources.cn1_2[0], 'assets2.xboxlive.cn / Xbox 测试文件', 'Xbox CN1（assets2）测试文件'],
-	legacy: [sources.cn2[0], 'dlassets.xboxlive.cn / Xbox One 游戏样本', 'Xbox One 游戏样本'],
-	legacy2: [sources.cn2_2[0], 'dlassets2.xboxlive.cn / Xbox One 游戏样本', 'Xbox One 游戏样本'],
-	global: ['Xbox com', 'xvcf1.xboxlive.com / Xbox 测试文件', 'Xbox com 测试文件'],
+	main: [sources.cn1[0], 'Xbox 测试文件', 'Xbox CN1（assets1）测试文件'],
+	main2: [sources.cn1_2[0], 'Xbox 测试文件', 'Xbox CN1（assets2）测试文件'],
+	legacy: [sources.cn2[0], 'Xbox One 游戏样本', 'Xbox One 游戏样本'],
+	legacy2: [sources.cn2_2[0], 'Xbox One 游戏样本', 'Xbox One 游戏样本'],
+	global: ['Xbox com', 'Xbox 测试文件', 'Xbox com 测试文件'],
 	app: ['Xbox 应用 / 微软商店', 'Microsoft Store CDN / 在线获取应用样本', '微软商店应用样本'],
-	ps: ['PlayStation', 'gst.prod.dl.playstation.net / PS 测试文件', 'PlayStation 测试文件'],
-	ns: ['Nintendo Switch', 'ctest-dl-lp1.cdn.nintendo.net / Switch 测试文件', 'Switch 测试文件'],
-	ea: ['EA', 'origin-a.akamaihd.net / EA 安装包样本', 'EA 安装包样本']
+	ps: ['PlayStation', 'PS 测试文件', 'PlayStation 测试文件'],
+	ns: ['Nintendo Switch', 'Switch 测试文件', 'Switch 测试文件'],
+	ea: ['EA', 'EA 安装包样本', 'EA 安装包样本']
 };
 const cn1Files = [
 	['default', 'Xbox 测试文件'],
@@ -143,6 +143,8 @@ function speedText(result) {
 
 return baseclass.extend({
 render: async function(validateAddresses, selectNode, selectedNode, configurationBusy) {
+		let sampleVersion;
+		let sampleHosts = {};
 		const lists = new Map();
 		let favorites = loadFavorites();
 		const { node: sourceField, input: source } = select('在线 IP 来源', Object.entries(sources).map(([key, data]) => [key, data[0]]));
@@ -298,7 +300,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 
 		function measurementKey(group) {
 			const file = cn1Targets.has(group) ? activeSettings.file : '';
-			return [group, file, activeSettings.timeout, sampleMiB()].join(':');
+			return [group, file, activeSettings.timeout, sampleMiB(), sampleVersion].join(':');
 		}
 
 		function measurement(row) {
@@ -412,6 +414,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 				cn1Files.find(([id]) => id === activeSettings.file)[1] : targets[group][2];
 			settingsSummary.textContent = '测试样本：' + sampleName + ' · 样本大小 ' +
 				sampleMiB() + ' MiB · 超时 ' + activeSettings.timeout + ' 秒';
+			if (sampleHosts[group]) settingsSummary.textContent += ' · ' + sampleHosts[group];
 			const budget = batchBudgetBytes(activeSettings.batchLimit);
 			if (budget)
 				settingsSummary.textContent += ' · 整批上限 ' + trafficText(budget);
@@ -574,6 +577,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			const group = activeTarget();
 			const testFile = cn1Targets.has(group) ? activeSettings.file : '';
 			const key = measurementKey(group);
+			const version = sampleVersion;
 			const seconds = Number(activeSettings.timeout);
 			const megabytes = sampleMiB();
 			const sampleBytes = megabytes * bytesPerMiB;
@@ -603,6 +607,10 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 							result = await probe(group, ip, seconds, megabytes, sources[source.value][2], testFile, Number(pingOnly), maxBytes);
 						} catch (error) {
 							result = { error: 'request' };
+						}
+						if (result.sample_version != null && result.sample_version !== version) {
+							budgetStop = '测速规则已更新，请重新测速。';
+							break;
 						}
 						if (result.error === 'probe_busy') {
 							serverBusy = true;
@@ -679,7 +687,8 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			fileField.hidden = !cn1Targets.has(group);
 			fixedFile.hidden = cn1Targets.has(group);
 			limit.options[0].textContent = '原版样本 ' + defaultLimit() + ' MiB';
-			sample.textContent = targets[group][1];
+			const host = sampleHosts[group];
+			sample.textContent = host ? host + ' / ' + targets[group][1] : targets[group][1];
 		}
 
 		function resetPage() { page = 0; list.scrollTop = 0; renderTable(); }
@@ -845,6 +854,14 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 		renderTable();
 		return {
 			element: settingsForm, refresh: renderTable, draftSettings, restoreDraft, settingsChanged, applySettings,
+			updateSamples(data) {
+				if (sampleVersion === data.sample_version) return;
+				if (testing) stopTest();
+				sampleVersion = data.sample_version;
+				sampleHosts = data.sample_hosts || {};
+				setTarget();
+				renderTable();
+			},
 			isTesting: () => testing, stopTest,
 			validSettings: draft => batchBudgetBytes(draft.batchLimit) !== null
 		};

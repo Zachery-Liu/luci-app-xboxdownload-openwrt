@@ -1125,6 +1125,23 @@ def check_status_scope(browser, theme):
     page.close()
 
 
+def check_sample_update(browser, theme):
+    page = browser.new_page()
+    state = dict(initial, sample_version='100', sample_hosts={'ns': 'ctest-dl-lp1.cdn.nintendo.net'})
+    serve_luci(page, theme, state, [], [])
+    page.goto(base_url + '/speed')
+    app = page.locator('.xb-app')
+    app.get_by_label('在线 IP 来源').select_option('akamai')
+    app.get_by_role('link', name='测速设置').click()
+    app.get_by_label('测速目标').select_option('ns')
+    expect(app.locator('.xb-sample')).to_contain_text('ctest-dl-lp1.cdn.nintendo.net')
+    state.update(sample_version='101', sample_hosts={'ns': 'ctest-dl.p01.lp1.ctest.srv.nintendo.net'})
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(app.locator('.xb-sample')).to_contain_text('ctest-dl.p01.lp1.ctest.srv.nintendo.net')
+    expect(app.get_by_label('测速目标')).to_have_value('ns')
+    page.close()
+
+
 def check_speed_results(browser, theme):
     page = browser.new_page()
     nodes = '\n'.join(f'93.184.216.{i}\t' + ('上海电信' if i == 21 else '北京联通') for i in range(21, 26))
@@ -1299,6 +1316,8 @@ with sync_playwright() as playwright:
     print('PASS: status scopes log reads to active views and retains conflict notices between scans')
     check_speed_results(browser, bootstrap)
     print('PASS: failed probes, batch counts, in-place measurements and filtered recommendations')
+    check_sample_update(browser, bootstrap)
+    print('PASS: sample host updates with the active rule version and preserves the draft target')
     check_legacy_frame(browser)
     print('PASS: Lua compatibility frame loads all tabs without system JS and follows browser color changes')
     check_deployment(browser, bootstrap)

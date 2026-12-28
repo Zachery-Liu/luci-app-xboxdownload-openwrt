@@ -192,6 +192,15 @@ service_error() {
 	printf '%s' "$detail"
 }
 
+# A v1 generation contains paths only. Keep the original hosts even when
+# a later built-in sample moves to a different CDN.
+sample_table="$RULE_DATA/samples"
+sample_version=0
+if [ "$RULE_DATA" != "$DATA" ]; then
+	read -r schema sample_version < "$RULE_DATA/rules.txt" || exit 1
+	[ "$schema" != xbox-rules-v1 ] || sample_table="$DATA/samples-v1"
+fi
+
 status() {
 	local key value routes wan6_state lan_ipv6_dns= advertised_dns= ipv6_block_active=0 ipv6_dns_active=0 instance
 	local saved_router previous_router nginx_binary logs='' check_conflict='' request
@@ -258,6 +267,17 @@ status() {
 	json_add_string lan_advertised_dns "$advertised_dns"
 	json_add_string upstream_state "$(cat "$UPSTREAM_STATE" 2>/dev/null)"
 	json_add_string router "$lan_ip"
+	json_add_string sample_version "$sample_version"
+	json_add_object sample_hosts
+	while read -r key address; do
+		case "$key" in
+			app) continue ;;
+			main*-default) key=${key%-default} ;;
+			main*-*) continue ;;
+		esac
+		json_add_string "$key" "${address%%/*}"
+	done < "$sample_table"
+	json_close_object
 	if [ "$enabled" = 1 ] && [ -n "$lan_ip" ] && [ -r "$RUNDIR/lan-address" ] &&
 		read -r saved_router previous_router < "$RUNDIR/lan-address"; then
 		[ "$saved_router" = "$lan_ip" ] || previous_router=$saved_router
@@ -655,7 +675,7 @@ valid_app_url() {
 }
 
 get_app_url() {
-	local file="$RUNDIR/app-sample-v2" now stamp url document endpoint
+	local file="$RUNDIR/app-sample-v2" now stamp url document endpoint category
 	now=$(date +%s)
 	if [ -r "$file" ]; then
 		{
@@ -668,10 +688,9 @@ get_app_url() {
 			return
 		fi
 	fi
-	endpoint='https://xbox.skydevil.xyz/Game/GetAppPackage?WuCategoryId=986a47b3-0085-4c0c-b3b3-3b806f969b00'
-	if [ -s "$RULE_DATA/samples" ]; then
-		endpoint="${endpoint%=*}=$(awk '$1=="app" {print $2}' "$RULE_DATA/samples")"
-	fi
+	category=$(awk '$1=="app" {print $2}' "$RULE_DATA/samples")
+	[ -n "$category" ] || return 1
+	endpoint="https://xbox.skydevil.xyz/Game/GetAppPackage?WuCategoryId=$category"
 	document=$(curl -q -fsS --noproxy '*' --connect-timeout 3 --max-time 6 --max-filesize 131072 \
 		-A XboxDownload -H 'X-Organization: XboxDownload' -H 'X-Author: Devil' \
 		"$endpoint") || return 1
@@ -711,6 +730,24 @@ app_ping_fallback() {
 	json_dump
 }
 
+static_sample() {
+	local key=$1 address legacy_key path
+	case "$key" in main|main2) key="$key-${2:-default}" ;; esac
+	if [ "$sample_table" != "$RULE_DATA/samples" ]; then
+		# v1 used one path for both lines of each Xbox sample.
+		address=$(awk -v group="$1" '$1==group || $1==group "-default" {print $2}' "$sample_table")
+		legacy_key=${key%2}
+		case "$key" in main2-*) legacy_key="main-${key#main2-}" ;; esac
+		path=$(awk -v key="$legacy_key" '$1==key {print $2}' "$RULE_DATA/samples")
+		[ -n "$address" ] && [ -n "$path" ] || return 1
+		address="${address%%/*}$path"
+	else
+		address=$(awk -v key="$key" '$1==key {print $2}' "$sample_table")
+		[ -n "$address" ] || return 1
+	fi
+	printf '%s\n' "$address"
+}
+
 probe() {
 	json_get_vars group ip timeout sample family file ping_only max_bytes
 	case "$group" in main|main2|legacy|legacy2|global|app|ps|ns|ea) ;; *) result invalid; return ;; esac
@@ -739,25 +776,6 @@ probe() {
 	url=
 	sample_id=
 	case "$group" in
-		main|main2)
-			host=assets1.xboxlive.cn
-			[ "$group" != main2 ] || host=assets2.xboxlive.cn
-			case "$file" in
-				halo) path=/8/71359f90-2c86-4118-8df8-8546ebd47956/0698b936-d300-4451-b9a0-0be0514bbbe5/1.4206.46191.0.88d41e86-b22b-49f0-bb08-9879d39f287d/Microsoft.254428597CFE2_1.4206.46191.0_neutral__8wekyb3d8bbwe_xs.xvc ;;
-				forza) path=/1/13bab257-5971-49d3-b885-d5238a99668e/3d263e92-93cd-4f9b-90c7-5438150cecbf/3.688.109.0.14726359-c4ce-4a75-b063-d5144b3e9868/Microsoft.624F8B84B80_3.688.109.0_x64__8wekyb3d8bbwe.msixvc ;;
-				gears) path=/8/82e2c767-56a2-4cff-9adf-bc901fd81e1a/1e66a3e7-2f7b-461c-9f46-3ee0aec64b8c/1.1.967.0.4e71a28b-d845-42e5-86bf-36afdd5eb82f/Microsoft.HalifaxBaseGame_1.1.967.0_x64__8wekyb3d8bbwe.msixvc ;;
-				*) path=/Z/routing/extraextralarge.txt ;;
-			esac
-			;;
-		legacy|legacy2)
-			host=dlassets.xboxlive.cn
-			[ "$group" != legacy2 ] || host=dlassets2.xboxlive.cn
-			path=/public/content/0044aef3-bd7e-4478-8782-6191546dcd9a/f6585e19-765c-49c3-ba77-326c3766e05a/1.0.4.0.60281fce-b9c0-49f6-a2b6-027abad22637/ACBF_1.0.4.0_x64__b6krnev7r9sf8
-			;;
-		global) host=xvcf1.xboxlive.com; path=/Z/routing/extraextralarge.txt ;;
-		ps) host=gst.prod.dl.playstation.net; path=/networktest/get_192m ;;
-		ns) host=ctest-dl-lp1.cdn.nintendo.net; path=/30m; user_agent='XboxDownload/Nintendo NX' ;;
-		ea) host=origin-a.akamaihd.net; path=/EA-Desktop-Client-Download/installer-releases/EA%20app.dmg ;;
 		app)
 			if [ "$ping_only" = 1 ] || ! url=$(get_app_url); then
 				app_ping_fallback
@@ -770,14 +788,13 @@ probe() {
 			sample_id=$(printf '%s' "$url" | sha256sum)
 			sample_id=${sample_id%% *}
 			;;
+		*)
+			address=$(static_sample "$group" "$file") || { result invalid; return; }
+			host=${address%%/*}
+			url="http://$address"
+			[ "$group" != ns ] || user_agent='XboxDownload/Nintendo NX'
+			;;
 	esac
-	if [ -z "$url" ] && [ -s "$RULE_DATA/samples" ]; then
-		sample_key=${group%2}
-		[ "$sample_key" != main ] || sample_key="main-${file:-default}"
-		path=$(awk -v key="$sample_key" '$1==key {print $2}' "$RULE_DATA/samples")
-		[ -n "$path" ] || { result invalid; return; }
-	fi
-	url=${url:-http://$host$path}
 	case "$timeout" in 3|5|10) ;; *) timeout=3 ;; esac
 	case "$sample" in 1|8|30|32|50) ;; *) sample=50 ;; esac
 	limit=$(( sample * 1048576 ))
@@ -819,6 +836,7 @@ probe() {
 	fi
 	json_init
 	json_add_int exit "$rc"
+	json_add_string sample_version "$sample_version"
 	json_add_string code "$code"
 	json_add_string ip "$remote"
 	json_add_string connect "$connect"

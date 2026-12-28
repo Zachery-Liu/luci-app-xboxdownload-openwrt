@@ -597,6 +597,7 @@ return view.extend({
 			data.service_log ??= state.service_log;
 			state = data;
 			devices.update(data);
+			speed.updateSamples(data);
 			const addresses = (data.lan_ipv6_dns || '').split(/\s+/).filter(Boolean);
 			showReadonlyValues(overviewIPv4, [data.router || '无可用地址']);
 			showReadonlyValues(overviewIPv6, addresses.length ? addresses : ['无可用地址']);

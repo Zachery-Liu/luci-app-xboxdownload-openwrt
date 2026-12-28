@@ -8,7 +8,7 @@ import sys
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-RPC = ROOT / "package/root/usr/libexec/rpcd/xboxdownload_openwrt"
+SAMPLES = ROOT / "package/root/usr/share/xboxdownload_openwrt/samples"
 BUILD = ROOT / ".github/workflows/build-apk.yml"
 OPENWRT_INDEX = "https://downloads.openwrt.org/releases/"
 APP_HOSTS = {"dl.delivery.mp.microsoft.com", "tlu.dl.delivery.mp.microsoft.com",
@@ -58,38 +58,28 @@ def openwrt():
         print("OpenWrt pin is current.")
 
 
-def static_samples(source):
-    # Parse literal host/path assignments from the probe() group cases.
-    # Fail explicitly if source layout changes so checks cannot silently disappear.
-    body = source.split("\nprobe() {", 1)[1]
-    groups = list(re.finditer(r"(?m)^\t\t(main\|main2|legacy\|legacy2|global|ps|ns|ea|app)\)", body))
-    expected = {"main", "main2", "legacy", "legacy2", "global", "ps", "ns", "ea", "app"}
-    if {name for match in groups for name in match.group(1).split("|")} != expected:
-        raise ValueError("Unexpected probe group layout")
+def static_samples():
     samples = []
-    for i, match in enumerate(groups):
-        names = match.group(1).split("|")
-        if names == ["app"]:
+    for row in SAMPLES.read_text().splitlines():
+        key, address = row.split()
+        if key == 'app':
             continue
-        block = body[match.end():groups[i + 1].start()]
-        hosts = re.findall(r"\bhost=([a-z0-9.-]+)(?=[\s;])", block)
-        paths = re.findall(r"\bpath=(/[^\s;]+)", block)
-        if len(hosts) != len(names) or not paths:
-            raise ValueError(f"Cannot identify sample URLs for {match.group(1)}")
-        for name, host in zip(names, hosts):
-            agent = "XboxDownload/Nintendo NX" if name == "ns" else "XboxDownload"
-            if host.endswith(".xboxlive.cn"):
-                agent = ""  # Match rpcd's explicit empty curl -A for domestic Xbox probes.
-            for j, path in enumerate(paths, 1):
-                samples.append((f"{name}-{j}", f"http://{host}{path}", agent))
+        group = key.split('-')[0]
+        agent = 'XboxDownload'
+        if group == 'ns':
+            agent = 'XboxDownload/Nintendo NX'
+        elif group in ('main', 'main2', 'legacy', 'legacy2'):
+            agent = ''
+        samples.append((key, 'http://' + address, agent))
     return samples
 
 
-def app_sample(source):
-    urls = re.findall(r"https://xbox\.skydevil\.xyz/Game/GetAppPackage\?WuCategoryId=[0-9a-f-]+", source)
-    if len(urls) != 1:
-        raise ValueError("Cannot identify app sample API")
-    data = json.loads(curl_data(urls[0], 131072, [
+def app_sample():
+    category = dict(row.split() for row in SAMPLES.read_text().splitlines())['app']
+    if not re.fullmatch(r"[0-9a-f-]{36}", category):
+        raise ValueError("Invalid app category")
+    url = f"https://xbox.skydevil.xyz/Game/GetAppPackage?WuCategoryId={category}"
+    data = json.loads(curl_data(url, 131072, [
         "-A", "XboxDownload", "-H", "X-Organization: XboxDownload", "-H", "X-Author: Devil"
     ]))
     url = data["data"][0]["url"]
@@ -120,12 +110,11 @@ def probe(label, url, agent):
 
 
 def cdn():
-    source = RPC.read_text()
-    samples = static_samples(source)
+    samples = static_samples()
     print(f"Checking {len(samples)} static sample resources")
     failed = False
     try:
-        samples.append(app_sample(source))
+        samples.append(app_sample())
     except (ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError):
         print("::warning::Microsoft Store sample API did not return an approved sample URL.")
         failed = True
@@ -144,6 +133,6 @@ if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in ("openwrt", "cdn", "validate"):
         sys.exit("Usage: check-upstreams.py openwrt|cdn|validate")
     if sys.argv[1] == "validate":
-        print(*[label for label, _, _ in static_samples(RPC.read_text())], sep="\n")
+        print(*[label for label, _, _ in static_samples()], sep="\n")
     else:
         {"openwrt": openwrt, "cdn": cdn}[sys.argv[1]]()

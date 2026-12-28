@@ -19,7 +19,7 @@ prepare_https_origins() {
 }
 
 write_dns() {
-	local host target key addresses value port=${1:-$DNS_PORT} dns6=${2:-0} upstream_file=${3:-$UPSTREAM_FILE} pid_file=dnsmasq.pid
+	local host target key addresses value srv_port port=${1:-$DNS_PORT} dns6=${2:-0} upstream_file=${3:-$UPSTREAM_FILE} pid_file=dnsmasq.pid
 	if [ "$#" -lt 2 ]; then
 		case ",$ipv6_devices," in */dns,*) dns6=1 ;; esac
 	fi
@@ -61,10 +61,17 @@ write_dns() {
 	fi
 
 	if [ "${mode:-redirect}" = redirect ] || [ -n "$global_ip" ]; then
-		for host in assets-srvs.xboxlive.com assets-srvs-net.trafficmanager.net \
-			assets-srvs-apac.delivery.microsoft.com assets-srvs-na.delivery.microsoft.com; do
-			printf 'srv-host=%s,assets1.xboxlive.com,80,0,0\n' "$host"
-		done
+		# Installed v1 generations predate the SRV and blocking tables.
+		local srv="$RULE_DATA/srv"
+		[ -f "$srv" ] || srv="$DATA/srv"
+		while read -r host target srv_port; do
+			printf 'srv-host=%s,%s,%s,0,0\n' "$host" "$target" "$srv_port"
+		done < "$srv" || return 1
+		if [ -s "$RULE_DATA/blocked" ]; then
+			while read -r host; do
+				printf 'address=/%s/0.0.0.0\nlocal=/%s/\n' "$host" "$host"
+			done < "$RULE_DATA/blocked" || return 1
+		fi
 	fi
 	while read -r key addresses; do
 		# Resolve within the active DNS profile. Keep empty overrides empty in UCI and LuCI.

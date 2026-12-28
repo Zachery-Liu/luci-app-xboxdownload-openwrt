@@ -106,6 +106,7 @@ def main(upstream, out):
     require(not xbox.keys() & battle.keys(), 'Conflicting redirects')
     redirects = {**xbox, **battle}
     current = dict(row.split() for row in (DATA/'domains').read_text().splitlines())
+    blocked = set((DATA/'blocked').read_text().splitlines())
     # Alias allocation in common.sh uses row numbers. Keep existing relative order.
     redirects = {k: redirects[k] for k in dict.fromkeys([*current, *redirects]) if k in redirects}
     local = {k: set(v.split(',')) for k, v in
@@ -129,13 +130,11 @@ def main(upstream, out):
     labels = dict(re.findall(r'SpeedTest.TestFile.([\w-]+)">([^<]+)', read(upstream, 'XboxDownload/Resources/Languages/zh-Hans.axaml')))
     require(resources.keys() <= labels.keys(), 'Missing sample names')
     probe = runpy.run_path(str(ROOT/'tests/check-upstreams.py'))
-    rpc = probe['RPC'].read_text()
-    local_samples = probe['static_samples'](rpc)
-    # CN1/CN2 secondary hosts reuse the same sample paths.
-    urls = {url for key,url,_ in local_samples if not key.startswith(('main2-', 'legacy2-'))}
-    apps = set(re.findall(r'GetAppPackage\?WuCategoryId=([0-9a-f-]+)', rpc))
+    local_samples = probe['static_samples']()
+    urls = {url for _,url,_ in local_samples}
+    apps = {dict(row.split() for row in (DATA/'samples').read_text().splitlines())['app']}
     matched = {k for k,v in resources.items() if v in urls or v.split('|')[0] in apps}
-    missing = {k for k,url,_ in local_samples if url in urls - set(resources.values())}
+    missing = {k for k,url,_ in local_samples if url not in resources.values()}
     missing.update(apps - {v.split('|')[0] for v in resources.values()})
     lines = ['# 上游规则差异预览', '',
              f'[上游提交 {sha[:10]}](https://github.com/skydevil88/XboxDownload/tree/{sha})。仅供审核，未修改插件。',
@@ -152,15 +151,20 @@ def main(upstream, out):
     for k,v in alt.items():
         if xbox.get(k)!=v:
             lines.append(f'- 文档分歧 `{k}` 在 OpenWrt 中指向 `{v}`，OpenWrt2 中为 `{xbox.get(k)}`。')
+    blacklist = set(groups['XboxGlobal']['Blacklist'])
     lines += ['', '战网 DNS Redirects 中未在 HTTP 对应分支找到的域名 '+show(set(groups['Battle']['Redirects'])-battle.keys()),
-              '', 'Xbox 302 来源中也列为上游 DNS Blacklist 的域名 '+show(set(groups['XboxGlobal']['Blacklist']) & xbox.keys()),
+              '', '## DNS 屏蔽', '', '本地屏蔽 '+show(blocked),
+              '', '上游屏蔽、插件仍跳转的域名 '+show(blacklist & current.keys()),
+              '', '上游屏蔽、插件交给上游解析的域名 '+show(blacklist - blocked - current.keys()),
+              '', '仅本地屏蔽 '+show(blocked - blacklist),
+              '', 'Xbox 302 来源中也列为上游 DNS Blacklist 的域名 '+show(blacklist & xbox.keys()),
               '', '## CDN 域名分组', '', '| 本地配置 | 相同 | 仅本地 | 仅上游 |','|---|---:|---|---|']
     for k,v in local.items():
         lines.append(f'| {k} | {len(v & hosts[k])} | {show(v-hosts[k])} | {show(hosts[k]-v)} |')
     lines += ['', 'Xbox 双线路沿用本地归组。DNS Hosts、Redirects 和 Blacklist 分开统计。',
               '', '## Xbox 直连候选', '', show(direct),
               '', '与本地 Xbox 302 目标集合的差集（双向） '+show(direct ^ existing_direct),
-              '', '## 测速样本', '', f'上游 {len(resources)} 个条目，按 URL 或商店类别 ID 匹配本地 {len(matched)} 个。副线路复用主线路路径，重复 URL 按上游条目分别列出。',
+              '', '## 测速样本', '', f'上游 {len(resources)} 个条目，按 URL 或商店类别 ID 匹配本地 {len(matched)} 个。各线路独立比较，重复 URL 按上游条目分别列出。',
               '', '上游额外条目 '+show(resources.keys()-matched),'', '本地未匹配 '+show(missing)]
     lines += ['', '| 额外样本 | 上游名称 |', '|---|---|']
     for k in sorted(resources.keys()-matched):

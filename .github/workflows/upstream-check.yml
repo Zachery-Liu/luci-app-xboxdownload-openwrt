@@ -10,7 +10,7 @@ on:
       - 'tests/check-upstreams.py'
       - '.github/workflows/upstream-check.yml'
       - '.github/workflows/build-apk.yml'
-      - 'package/root/usr/libexec/rpcd/xboxdownload_openwrt'
+      - 'package/root/usr/share/xboxdownload_openwrt/samples'
 
 permissions:
   contents: read
