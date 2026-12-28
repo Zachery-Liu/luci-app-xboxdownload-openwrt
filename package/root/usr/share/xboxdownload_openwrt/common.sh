@@ -35,6 +35,10 @@ LEGACY_IPV6_KEYS="ipv6_dns ipv6_block ipv6_block_ip ipv6_block_mac"
 EXTRA_KEYS="upstream probe_domain global_ip app_ip ps_ip ns_ip ea_ip battle_ip mode deployment alias_start filter_aaaa dns_port http_port http_backend nginx_path log_mode log_path ipv6_devices device_routes paused_devices avoid_uu main2_ip legacy2_ip"
 SETTINGS_KEYS="enabled client main_ip legacy_ip $EXTRA_KEYS"
 
+rule_version_label() {
+	TZ=CST-8 date -d "@$1" '+v%Y.%m.%d-%H%M%S'
+}
+
 rule_selection() {
 	active=0 previous=0 high=0
 	if [ -s "$UPDATE_HISTORY/rules/selection" ]; then

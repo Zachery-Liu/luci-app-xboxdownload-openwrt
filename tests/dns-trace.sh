@@ -220,3 +220,94 @@ done <<'EOF'
 192.0.2.1 special
 EOF
 echo 'PASS: NAT diagnostics classify IPv4 routes and isolate mappings to the requested device'
+
+# Exercise the installed RPC and real BusyBox DNS replies without internet access.
+# Substitute only curl, checking both the requested sample and the pinned IP.
+run="$root/tmp/run/xboxdownload_openwrt"
+cp "$run/instance" "$run/ready"
+printf '192.0.0.8 assets1.xboxlive.com\n' > "$run/redirect-hosts.25355"
+chroot "$root" uci set xboxdownload_openwrt.main.mode=redirect
+chroot "$root" uci commit xboxdownload_openwrt
+rules="$root/etc/xboxdownload_openwrt/rules"
+mkdir -p "$rules/v100"
+echo '100 0 100' > "$rules/selection"
+echo 'xbox-rules-v3 100' > "$rules/v100/rules.txt"
+cp "$data/domains" "$rules/v100/"
+echo 'main-default assets1.xboxlive.cn/remote.bin' > "$rules/v100/samples"
+echo 'uu uuplugin CUSTOM_ _nat' > "$rules/v100/accelerators"
+sed 's/assets1.xboxlive.cn 80/assets2.xboxlive.cn 81/' "$data/srv" > "$rules/v100/srv"
+awk '{print "srv-host=" $1 "," $2 "," $3 ",0,0"}' "$rules/v100/srv" > "$root/tmp/srv.conf"
+chroot "$root" /usr/sbin/dnsmasq --conf-file=/tmp/srv.conf --user=root --no-resolv --no-hosts --bind-interfaces \
+	--listen-address=192.0.2.1 --port=25355 --host-record=assets1.xboxlive.com,192.0.0.8 \
+	--host-record=assets1.xboxlive.cn,8.8.4.4 --pid-file=/tmp/download-dns.pid
+cat > "$root/usr/bin/curl" <<'EOF_CURL'
+#!/bin/sh
+echo "$*" >> /tmp/probes
+case "$*" in
+	*"--head --connect-to assets1.xboxlive.com:80:192.0.2.1:18080 "*"http://assets1.xboxlive.com/remote.bin")
+		echo "302|http://assets1.xboxlive.cn/$(cat /tmp/location)" ;;
+	*"--range 0-1023 --max-filesize 1024 --resolve assets1.xboxlive.cn:80:8.8.4.4 "*"http://assets1.xboxlive.cn/remote.bin")
+		echo '206|1024|bytes 0-1023/4096' ;;
+	*"--resolve assets1.xboxlive.com:80:8.8.4.4 "*"http://assets1.xboxlive.com/legacy.bin")
+		echo '206|1024|bytes 1-1024/4096' ;;
+	*) exit 1 ;;
+esac
+EOF_CURL
+chmod +x "$root/usr/bin/curl"
+download() { call download_diagnostics '{"address":"192.0.2.2"}'; }
+call download_diagnostics '{"address":"192.0.2.3"}' | grep -q inactive
+echo '192.0.2.2' > "$run/uu-avoided"
+download | grep -q avoided
+echo '192.0.2.3' > "$run/uu-avoided"
+firewall -f - <<'EOF_NFT'
+add table ip CUSTOM_192.0.2.2_nat
+EOF_NFT
+download | grep -q avoided
+[ ! -e "$root/tmp/probes" ]
+chroot "$root" uci set xboxdownload_openwrt.main.avoid_uu=0
+chroot "$root" uci commit xboxdownload_openwrt
+echo remote.bin > "$root/tmp/location"
+download | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+assert r.get("version_label") == "v1970.01.01-080140", r
+assert r["dns"]["port"] == 25355 and r["dns"]["matched"] == r["dns"]["checked"] == 4, r
+assert r["redirect"]["state"] == r["cdn"]["state"] == "ok", r'
+# A new UU table for a different client must not affect this device.
+firewall delete table ip CUSTOM_192.0.2.2_nat
+firewall add table ip CUSTOM_192.0.2.3_nat
+chroot "$root" uci set xboxdownload_openwrt.main.avoid_uu=1
+chroot "$root" uci commit xboxdownload_openwrt
+echo wrong.bin > "$root/tmp/location"
+download | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+assert r["redirect"]["state"] == "location" and r["cdn"]["state"] == "skipped", r'
+chroot "$root" uci set xboxdownload_openwrt.main.mode=dns
+chroot "$root" uci commit xboxdownload_openwrt
+download | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+assert r["dns"]["checked"] == 0 and r["dns"]["state"] == "public_ip", r
+assert r["redirect"]["state"] == r["cdn"]["state"] == "skipped", r'
+chroot "$root" uci set xboxdownload_openwrt.main.paused_devices=192.0.2.2
+chroot "$root" uci commit xboxdownload_openwrt
+download | grep -q paused
+[ "$(wc -l < "$root/tmp/probes")" -eq 3 ]
+# Give the custom route a separate resolver to avoid reusing the old DNS answer.
+printf '25356 192.0.2.2 02:00:00:00:00:02 dns custom\n' > "$run/dns-profiles"
+chroot "$root" uci delete xboxdownload_openwrt.main.paused_devices
+chroot "$root" uci set xboxdownload_openwrt.main.device_routes=192.0.2.2/0////8.8.4.4///////
+chroot "$root" uci commit xboxdownload_openwrt
+echo 'xbox-rules-v1 100' > "$rules/v100/rules.txt"
+echo 'main-default /legacy.bin' > "$rules/v100/samples"
+mv "$rules/v100/srv" "$rules/v100/unused"
+awk '{print "srv-host=" $1 "," $2 "," $3 ",0,0"}' "$data/srv" > "$root/tmp/srv.conf"
+chroot "$root" /usr/sbin/dnsmasq --conf-file=/tmp/srv.conf --user=root --no-resolv --no-hosts --bind-interfaces \
+	--listen-address=192.0.2.1 --port=25356 --host-record=assets1.xboxlive.com,8.8.4.4 --pid-file=/tmp/download-direct.pid
+download | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+assert r["dns"]["port"] == 25356 and r["dns"]["matched"] == 4 and r["redirect"]["state"] == "skipped", r
+assert r["cdn"]["state"] == "range", r'
+echo 'PASS: download diagnostics use active samples, device DNS, SRV targets and UU exclusions'

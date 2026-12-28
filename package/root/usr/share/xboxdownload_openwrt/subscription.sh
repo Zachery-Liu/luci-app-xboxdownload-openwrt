@@ -123,7 +123,7 @@ report() {
 		minute=17
 	fi
 	if [ "$active" != 0 ]; then
-		version_label=$(TZ=CST-8 date -d "@$active" '+v%Y.%m.%d-%H%M%S')
+		version_label=$(rule_version_label "$active")
 	fi
 	if [ -r "$store/updated-at" ]; then
 		read -r stamp < "$store/updated-at"

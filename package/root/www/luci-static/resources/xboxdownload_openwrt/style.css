@@ -366,7 +366,44 @@
 
 .xb-app .xb-device-table .xb-row {
 	justify-content: center;
-	flex-wrap: nowrap;
+}
+
+.xb-app .xb-device-table .xb-row + .xb-row {
+	margin-top: .5rem;
+}
+
+.xb-app .xb-device-table td:is(:nth-child(2), :nth-child(3)) {
+	white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+	.xb-app .xb-device-table .table,
+	.xb-app .xb-device-table .table tbody,
+	.xb-app .xb-device-table .table tr {
+		display: block;
+		min-width: 0;
+	}
+
+	.xb-app .xb-device-table .table .table-titles {
+		display: none;
+	}
+
+	.xb-app .xb-device-table .table td {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: .5rem;
+		width: auto;
+	}
+
+	.xb-app .xb-device-table td[data-title]:not(:last-child)::before {
+		content: attr(data-title);
+		flex-shrink: 0;
+	}
+
+	.xb-app .xb-device-table td:last-child > div {
+		width: 100%;
+	}
 }
 
 .xb-app .xb-device-table td,

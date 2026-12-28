@@ -907,7 +907,7 @@ probe() {
 }
 
 case "$1:$2" in
-	list:) echo '{"status":{"logs":"","check_conflict":1},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"set_device_paused":{"ip":"","paused":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"dns_trace_start":{"address":""},"dns_trace_status":{"job":""},"nat_diagnostics":{"address":""},"passwall_status":{},"passwall_sync":{"action":"","revision":""},"passwall2_status":{},"passwall2_sync":{"action":"","revision":""},"mihomo_status":{},"mihomo_sync":{"core":"","action":""},"rules_status":{},"rules_apply":{"action":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
+	list:) echo '{"status":{"logs":"","check_conflict":1},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"set_device_paused":{"ip":"","paused":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"dns_trace_start":{"address":""},"dns_trace_status":{"job":""},"nat_diagnostics":{"address":""},"download_diagnostics":{"address":""},"passwall_status":{},"passwall_sync":{"action":"","revision":""},"passwall2_status":{},"passwall2_sync":{"action":"","revision":""},"mihomo_status":{},"mihomo_sync":{"core":"","action":""},"rules_status":{},"rules_apply":{"action":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
 	call:status) status ;;
 	call:passwall_status|call:passwall2_status) exec sh "$DATA/passwall.sh" status "" "${2%_status}" ;;
 	call:passwall_sync|call:passwall2_sync)
@@ -952,6 +952,11 @@ case "$1:$2" in
 		. "$DATA/nat-diagnostics.sh"
 		json_load "$(cat)" || { result invalid; exit; }
 		nat_diagnostics
+		;;
+	call:download_diagnostics)
+		. "$DATA/download-diagnostics.sh"
+		json_load "$(cat)" || { result invalid; exit; }
+		download_diagnostics "$sample_version"
 		;;
 	call:configure_status|call:validate_addresses|call:validate_backup|call:probe|call:import_nodes|call:export_diagnostic_log)
 		json_load "$(cat)" || { result invalid; exit; }

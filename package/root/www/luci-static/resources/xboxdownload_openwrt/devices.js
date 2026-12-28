@@ -9,6 +9,7 @@ const getLan = rpc.declare({ object: 'network.interface.lan', method: 'status', 
 const startDnsTrace = rpc.declare({ object: 'xboxdownload_openwrt', method: 'dns_trace_start', params: ['address'], reject: true });
 const getDnsTrace = rpc.declare({ object: 'xboxdownload_openwrt', method: 'dns_trace_status', params: ['job'], reject: true });
 const getNatDiagnostics = rpc.declare({ object: 'xboxdownload_openwrt', method: 'nat_diagnostics', params: ['address'], reject: true });
+const getDownloadDiagnostics = rpc.declare({ object: 'xboxdownload_openwrt', method: 'download_diagnostics', params: ['address'], reject: true, nobatch: true });
 
 const dnsTraceMessages = {
 	starting: '正在准备诊断…',
@@ -197,6 +198,94 @@ function diagnoseNat(address) {
 		}
 	}
 	refresh.addEventListener('click', load);
+	load();
+}
+
+function renderDownloadReport(data, summary, details) {
+	const { dns, redirect, cdn } = data;
+	const dnsIssue = {
+		no_a: '未收到 IPv4 地址，请检查插件 DNS 和上游解析。',
+		alias: '解析结果与接管地址不符，请检查 DNS 接管状态。',
+		node: '解析结果与指定的 Xbox com 节点不符。',
+		public_ip: '未解析到公网 IPv4，已停止请求。'
+	}[dns.state];
+	const redirectIssue = {
+		location: '跳转域名或路径与当前规则不符，已停止请求。',
+		http: '未收到 HTTP 302，请检查跳转服务。',
+		connect: '无法连接跳转服务，请检查监听端口。'
+	}[redirect.state];
+	const cdnIssue = {
+		range: '未完整收到指定的 1 KiB，请在测速页换样本复核。',
+		no_a: 'CDN 未解析到公网 IPv4，请检查上游 DNS 和节点设置。',
+		connect: '无法连接 CDN，请检查出口和节点。',
+		http: ['403', '404'].includes(cdn.code) ? '样本被拒绝或已失效，请检查规则更新或换样本测速。' :
+			'CDN 响应异常，请在测速页换样本复核。'
+	}[cdn.state];
+	const issue = dnsIssue || redirectIssue || cdnIssue;
+	summary.textContent = issue || (dns.missing ? '样本下载成功，部分 SRV 记录与规则不符。' : 'Xbox 主下载样本检查通过');
+	summary.classList.toggle('error', !!issue);
+	const response = step => step.code && step.code !== '000' ? 'HTTP ' + step.code : '无响应';
+	const rows = [
+		['规则版本', data.version_label || '内置规则'],
+		['DNS 端口', String(dns.port)],
+		['入口解析', dns.host + ' → ' + (dns.ip || '无应答')],
+		...(dnsIssue && dns.alias ? [['预期地址', dns.alias]] : []),
+		...(dns.checked ? [['SRV 记录', dns.matched + ' / ' + dns.checked + ' 条匹配']] : []),
+		...(dns.missing ? [['未匹配', dns.missing]] : []),
+		['HTTP 跳转', data.mode === 'direct' ? '仅 DNS 直连，无需跳转' : redirect.state === 'skipped' ? '已跳过' :
+			response(redirect) + (redirect.location ? ' → ' + redirect.location : '')],
+		...(cdn.ip ? [['CDN 节点', cdn.host + ' → ' + cdn.ip]] : []),
+		['分段下载', cdn.state === 'skipped' ? '已跳过' : cdn.state === 'no_a' ? '无公网 IPv4' :
+			response(cdn) + (cdn.state === 'ok' ? ' · 已收到 1 KiB' : '')]
+	];
+	details.replaceChildren(E('dl', { class: 'xb-diagnostic-facts' },
+		rows.flatMap(([name, value]) => [E('dt', {}, [name]), E('dd', {}, [value])])),
+		E('p', {}, '路由器按已应用的配置测试 IPv4 样本。实际下载速度请在主机上查看。'));
+}
+
+function diagnoseDownload(address) {
+	const summary = E('p', { class: 'alert-message', role: 'status' });
+	const details = E('div');
+	const retry = button('重新诊断', 'action');
+	const close = button('关闭', 'neutral');
+	const dialog = ui.showModal('下载链路诊断 · ' + address, [
+		summary, details,
+		E('div', { class: 'right' }, [close, ' ', retry])
+	], 'xb-download-modal');
+	dialog.firstElementChild.id = 'xb-download-title';
+	dialog.setAttribute('aria-labelledby', 'xb-download-title');
+	close.addEventListener('click', () => {
+		dialog.removeAttribute('aria-labelledby');
+		ui.hideModal();
+	});
+
+	async function load() {
+		retry.disabled = true;
+		summary.textContent = '正在检查下载链路…';
+		summary.classList.remove('error');
+		details.replaceChildren();
+		try {
+			const data = await getDownloadDiagnostics(address);
+			if (data.error) {
+				const errors = {
+					avoided: '下载助手正在避让 UU，已跳过此设备。停止 UU 加速后可重试。',
+					paused: '此设备已暂停加速，恢复加速后可重新诊断。',
+					busy: '已有下载链路诊断正在运行，请稍后重试。',
+					inactive: '请先保存并应用此设备配置，确认加速服务正在运行。',
+					rules: '无法读取下载样本，请检查规则更新。',
+					interrupted: '诊断期间服务或规则发生变化，请重新诊断。'
+				};
+				summary.textContent = errors[data.error] || '无法运行下载链路诊断，请重试。';
+			} else {
+				renderDownloadReport(data, summary, details);
+			}
+		} catch (_) {
+			summary.textContent = '无法读取下载链路诊断结果，请重试。';
+		} finally {
+			retry.disabled = false;
+		}
+	}
+	retry.addEventListener('click', load);
 	load();
 }
 
@@ -402,6 +491,9 @@ return baseclass.extend({
 				const diagnose = button('DNS 接管诊断', 'action', 'DNS 接管诊断 ' + ip);
 				diagnose.hidden = !writable || !state.running || !savedDevices.has(ip) || savedPauses.has(ip) || avoided.has(ip);
 				diagnose.addEventListener('click', () => diagnoseDns(ip));
+				const download = button('下载链路诊断', 'action', '下载链路诊断 ' + ip);
+				download.hidden = !writable || !savedDevices.has(ip);
+				download.addEventListener('click', () => diagnoseDownload(ip));
 				const nat = button('NAT 连接排查', 'action', 'NAT 连接排查 ' + ip);
 				nat.hidden = !savedDevices.has(ip);
 				nat.addEventListener('click', () => diagnoseNat(ip));
@@ -417,7 +509,10 @@ return baseclass.extend({
 				const label = name || '未命名设备';
 				return [pauseStatus ? E('div', {}, [label, E('small', { class: 'xb-node' }, [pauseStatus])]) : label,
 					addressCell(ip, profile, matches), profile.mac || device?.mac || '—', policy,
-					E('div', { class: 'xb-row' }, [edit, pause, diagnose, nat, remove])];
+					E('div', {}, [
+						E('div', { class: 'xb-row' }, [edit, pause, remove]),
+						...(nat.hidden ? [] : [E('div', { class: 'xb-row' }, [diagnose, download, nat])])
+					])];
 			});
 			table.update(rows, '尚未添加设备。').querySelectorAll('th[data-sortable-row]')
 				.forEach(th => th.removeAttribute('data-sortable-row'));

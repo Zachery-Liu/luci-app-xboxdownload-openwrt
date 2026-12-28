@@ -176,6 +176,9 @@ def configure_reply(state, call, requests):
             data = {'phase': 'running'}
         else:
             data = state['_trace_outcome']
+    elif method == 'download_diagnostics':
+        assert args['address'] == initial['client']
+        data = state['_download']
     elif method == 'nat_diagnostics':
         assert args['address'] == '192.168.1.156'
         data = state['_nat_diagnostics']
@@ -405,6 +408,47 @@ def check_dns_trace(browser, theme):
         diagnose.click()
         expect(dialog.get_by_text('本次未观察到设备发往路由器的 DNS 请求。', exact=False)).to_be_visible()
         expect(dialog.get_by_text('已确认防火墙拦截', exact=False)).to_have_count(0)
+    finally:
+        page.close()
+
+
+def download_response():
+    return dict(mode='redirect', version_label='v2026.12.25-192122',
+                dns=dict(state='ok', host='assets1.xboxlive.com', ip='192.0.0.8', port=25355,
+                         checked=4, matched=4, missing=''),
+                redirect=dict(state='ok', code='302', location='assets1.xboxlive.cn'),
+                cdn=dict(state='ok', ip='220.194.72.94', host='assets1.xboxlive.cn', code='206'))
+
+
+def check_download_diagnostics(browser, theme):
+    page = browser.new_page(viewport=dict(width=390, height=844))
+    state = dict(initial, _download=download_response())
+    try:
+        serve_luci(page, theme, state, [], [])
+        page.goto(base_url + '/devices')
+        diagnose = page.get_by_role('button', name='下载链路诊断 ' + initial['client'])
+        expect(diagnose).to_be_visible()
+        assert page.locator('.xb-device-table').evaluate('n => n.scrollWidth <= n.clientWidth + 1')
+        diagnose.click()
+        dialog = page.get_by_role('dialog', name='下载链路诊断 · ' + initial['client'])
+        expect(dialog).to_contain_text('HTTP 206 · 已收到 1 KiB')
+        expect(dialog).to_contain_text('v2026.12.25-192122')
+        expect(dialog).to_contain_text('4 / 4 条匹配')
+        retry = dialog.get_by_role('button', name='重新诊断')
+        state['_download']['dns'].update(matched=3, missing='assets-srvs-net.trafficmanager.net')
+        retry.click()
+        expect(dialog).to_contain_text('部分 SRV 记录与规则不符')
+        assert dialog.evaluate('n => n.scrollWidth <= n.clientWidth + 1')
+        state['_download'] = dict(error='avoided')
+        retry.click()
+        expect(dialog).to_contain_text('正在避让 UU')
+        expect(dialog).not_to_contain_text('HTTP 206')
+        state['_download'] = download_response()
+        state['_download'].update(mode='direct', redirect=dict(state='skipped'), cdn=dict(state='http', code='403'))
+        retry.click()
+        expect(dialog).to_contain_text('无需跳转')
+        expect(dialog).to_contain_text('样本被拒绝')
+        dialog.get_by_role('button', name='关闭').click()
     finally:
         page.close()
 
@@ -1480,6 +1524,8 @@ with sync_playwright() as playwright:
     print('PASS: phone-width service fields fit and display full DNS addresses and device names')
     check_dns_trace(browser, bootstrap)
     print('PASS: DNS tracing displays a confirmed firewall rule as text and keeps no-traffic results distinct')
+    check_download_diagnostics(browser, bootstrap)
+    print('PASS: download diagnostics report remote rules, SRV mismatch, UU avoidance and direct mode')
     check_nat_diagnostics(browser, bootstrap)
     print('PASS: NAT diagnostics distinguish shared IPv4 and LAN egress, and show selected-device mappings')
     check_backend_notice(browser, bootstrap)
