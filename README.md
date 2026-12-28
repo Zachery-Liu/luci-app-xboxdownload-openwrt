@@ -111,6 +111,8 @@ sh "$installer"
 
 项目参考了 [skydevil88/XboxDownload](https://github.com/skydevil88/XboxDownload) 的下载加速方案、域名规则与测速资源，并针对 OpenWrt 实现 LuCI 管理界面和相关服务逻辑。
 
+感谢 [kk0808-pixel](https://github.com/kk0808-pixel) 为本项目开发的 Web 开关管理面板 [xboxdownload-switch](https://github.com/kk0808-pixel/xboxdownload-switch)。
+
 本项目采用 [AGPL-3.0-only](LICENSE) 开源协议。
 
 Xbox 是 Microsoft 集团公司的商标。本项目为独立开发的开源软件，与 Microsoft 无隶属、赞助或认可关系。
