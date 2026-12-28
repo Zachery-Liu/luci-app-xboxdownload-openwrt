@@ -106,7 +106,12 @@ def configure_reply(state, call, requests):
             state['_sync'] = args['action']
         data = {'job': 'test0001'}
     elif method in ('rules_status', 'rules_apply'):
-        data = {'version': '0', 'previous': '0', 'auto': 0, 'busy': 0, 'code': 0}
+        if method == 'rules_apply' and args['action'] in ('on', 'off'):
+            state['_auto'] = args['action'] == 'on'
+        auto = state.get('_auto', False)
+        data = dict(version=state.get('_rule_version', '0'), previous='0', auto=int(auto), busy=0, code=0,
+                    version_label='v2026.12.25-192122' if state.get('_rule_version') == '1798197682' else '',
+                    last_update=state.get('_last_update', ''), next_check='2026-12-28 04:00' if auto else '')
     elif method == 'update_status':
         data = {'current': '1.2.0-r0', 'phase': 'idle', 'installed_at': 1700000000,
                 'checked_at': state.get('_checked_at'), 'package_format': state.get('_package_format', 'apk'),
@@ -1086,6 +1091,30 @@ def check_favorite_nodes(browser, theme):
     page.close()
 
 
+def check_rule_settings(browser, theme):
+    page = browser.new_page()
+    state = initial.copy()
+    serve_luci(page, theme, state, [], [])
+    page.goto(base_url + '/settings')
+    settings = page.locator('#cbi-xboxdownload-settings')
+    settings.get_by_role('link', name='规则更新').click()
+    expect(settings.get_by_text('自动检查', exact=True)).to_be_visible()
+    expect(settings.get_by_text('暂无记录', exact=True)).to_be_visible()
+    expect(settings.get_by_text('已关闭', exact=True)).to_be_visible()
+    expect(settings.get_by_text('内置规则', exact=True)).to_be_visible()
+    state['_rule_version'] = '1798197682'
+    state['_last_update'] = '2026-12-27 09:15'
+    settings.get_by_role('button', name='开启每日订阅').click()
+    expect(settings.get_by_text('v2026.12.25-192122')).to_be_visible()
+    expect(settings.get_by_text('2026-12-27 09:15')).to_be_visible()
+    expect(settings.get_by_text('2026-12-28 04:00')).to_be_visible()
+    settings.get_by_role('button', name='关闭每日订阅').click()
+    expect(settings.get_by_text('已关闭', exact=True)).to_be_visible()
+    page.locator('#tabmenu').get_by_role('link', name='关于', exact=True).click()
+    expect(page.locator('.xb-about').get_by_text('更新规则')).to_have_count(0)
+    page.close()
+
+
 def check_manual_favorites(browser, theme):
     page = browser.new_page()
     state = initial.copy()
@@ -1415,6 +1444,7 @@ with sync_playwright() as playwright:
     print('PASS: backup matches MACs across LAN subnets and reconfirms a changed address before loading the draft')
     check_device_pause(browser, bootstrap)
     print('PASS: LuCI pauses and resumes individual devices through the draft, including when all are paused')
+    check_rule_settings(browser, bootstrap)
     check_manual_favorites(browser, bootstrap)
     check_running_count(browser, bootstrap)
     check_favorite_nodes(browser, bootstrap)

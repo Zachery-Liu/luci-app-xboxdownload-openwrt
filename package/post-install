@@ -65,6 +65,7 @@ install_error() {
 
 command exec 6>"$CONFIG_LOCK" || install_error 'Could not open the Xbox Download configuration lock.'
 flock -x 6 || install_error 'Could not acquire the Xbox Download configuration lock.'
+sh "$DATA/subscription.sh" migrate 6>&- || logger -t xboxdownload_openwrt 'Could not migrate daily rule checks'
 backup="$RUNDIR/legacy.uci"
 status=0
 if [ -x /etc/init.d/xboxdownload_openwrt ]; then

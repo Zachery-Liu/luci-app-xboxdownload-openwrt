@@ -8,7 +8,9 @@ store=$UPDATE_HISTORY/rules
 init=/etc/init.d/xboxdownload_openwrt
 channel=https://raw.githubusercontent.com/Zachery-Liu/luci-app-xboxdownload-openwrt/rules-v2
 crontab=/etc/crontabs/root
-line="17 4 * * * /bin/sh $DATA/subscription.sh daily # xboxdownload-rules"
+job="/bin/sh $DATA/subscription.sh daily # xboxdownload-rules"
+line="0 4 * * * $job"
+legacy="17 4 * * * $job"
 umask 077
 
 schedule() (
@@ -16,11 +18,13 @@ schedule() (
 	tmp=$(mktemp /etc/crontabs/.xbox.XXXXXX) || exit 1
 	trap 'rm -f "$tmp"' EXIT
 	if [ -f "$crontab" ]; then
-		awk -v line="$line" '$0 != line' "$crontab" > "$tmp" || exit 1
+		awk -v line="$line" -v legacy="$legacy" '$0 != line && $0 != legacy' "$crontab" > "$tmp" || exit 1
 	fi
 	if [ "$1" = on ]; then
 		command -v openssl >/dev/null || exit 2
 		/etc/init.d/cron running >/dev/null 2>&1 || exit 3
+	fi
+	if [ "$1" != off ]; then
 		echo "$line" >> "$tmp" || exit 1
 	fi
 	mv -f "$tmp" "$crontab" && /etc/init.d/cron reload >/dev/null 2>&1
@@ -50,6 +54,8 @@ activate() {
 		restart_and_wait "$init" || return 7
 		return 6
 	fi
+	# Record successful activation, not the upstream publication or a no-op check.
+	record_update_time rules/updated-at || logger -t xboxdownload_openwrt 'Could not record rule update time'
 	rm -f "$RUNDIR/app-sample-v2"
 	# Keep only the current and previous verified generations.
 	for dir in "$store"/v[0-9]*; do
@@ -108,13 +114,37 @@ transaction() (
 ) 8>"$UPGRADE_LOCK" 6>"$CONFIG_LOCK"
 
 report() {
-	local auto=0 code=0 busy=0
+	local now hour clock day auto=0 code=0 busy=0 version_label='' last='' next='' stamp minute=00
 	rule_selection
-	grep -Fqx "$line" "$crontab" 2>/dev/null && auto=1
+	if grep -Fqx "$line" "$crontab" 2>/dev/null; then
+		auto=1
+	elif grep -Fqx "$legacy" "$crontab" 2>/dev/null; then
+		auto=1
+		minute=17
+	fi
+	if [ "$active" != 0 ]; then
+		version_label=$(TZ=CST-8 date -d "@$active" '+v%Y.%m.%d-%H%M%S')
+	fi
+	if [ -r "$store/updated-at" ]; then
+		read -r stamp < "$store/updated-at"
+		case "$stamp" in ''|*[!0-9]*) ;; *) last=$(date -d "@$stamp" '+%Y-%m-%d %H:%M') ;; esac
+	fi
+	if [ "$auto" = 1 ]; then
+		# Pick tomorrow at noon in router time, including across DST changes.
+		read -r now hour clock day <<EOF
+$(date '+%s %H %H%M %Y-%m-%d')
+EOF
+		if [ "$clock" -lt "04$minute" ]; then
+			next=$day
+		else
+			next=$(date -d "@$((now + (36 - ${hour#0}) * 3600))" '+%Y-%m-%d')
+		fi
+		next="$next 04:$minute"
+	fi
 	if [ -f "$RUNDIR/subscription-result" ]; then read -r code < "$RUNDIR/subscription-result"; fi
 	(flock -n -x 7) 7>"$RUNDIR/subscription.lock" || busy=1
 	case "$code" in ''|*[!0-9]*) code=1 ;; esac
-	printf '{"version":"%s","previous":"%s","auto":%s,"busy":%s,"code":%s}\n' "$active" "$previous" "$auto" "$busy" "$code"
+	printf '{"version":"%s","previous":"%s","auto":%s,"busy":%s,"code":%s,"version_label":"%s","last_update":"%s","next_check":"%s"}\n' "$active" "$previous" "$auto" "$busy" "$code" "$version_label" "$last" "$next"
 }
 
 execute() {
@@ -128,8 +158,11 @@ execute() {
 mkdir -p "$RUNDIR" && chmod 0711 "$RUNDIR" || exit 1
 case "$1" in
 	status) report ;;
+	migrate)
+		grep -Fqx "$legacy" "$crontab" 2>/dev/null || exit 0
+		schedule migrate ;;
 	daily)
-		grep -Fqx "$line" "$crontab" 2>/dev/null || exit 0
+		grep -Fqx "$line" "$crontab" 2>/dev/null || grep -Fqx "$legacy" "$crontab" 2>/dev/null || exit 0
 		exec 7>"$RUNDIR/subscription.lock"
 		flock -n -x 7 && execute daily ;;
 	start)

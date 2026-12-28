@@ -8,6 +8,7 @@
 'require xboxdownload_openwrt.speed as speedTest';
 'require xboxdownload_openwrt.devices as devicePicker';
 'require xboxdownload_openwrt.about as aboutPage';
+'require xboxdownload_openwrt.rules as rulePanel';
 'require xboxdownload_openwrt.proxy as proxyPanel';
 'require xboxdownload_openwrt.backup as backupPanel';
 
@@ -275,6 +276,8 @@ return view.extend({
 		settings.tab('dns', 'DNS 设置');
 		settings.tab('ports', '端口与后端');
 		settings.tab('proxy', '兼容模式');
+		settings.tab('rules', '规则更新');
+		const refreshRules = rulePanel.render(settings, L.hasViewPermission() !== false);
 		settings.tab('config', '配置备份');
 		const proxy = proxyPanel.render(L.hasViewPermission() !== false);
 		settings.taboption('proxy', form.DummyValue, '_proxy').render = () => proxy.element;
@@ -873,6 +876,12 @@ return view.extend({
 			updateRuntimePorts();
 			updateControls();
 		});
+		const rulesPane = settingsForm.querySelector('[data-tab-title][data-tab="rules"]');
+		function refreshVisibleRules() {
+			if (!settingsForm.hidden && rulesPane?.dataset.tabActive === 'true') refreshRules();
+		}
+		rulesPane?.addEventListener('cbi-tab-active', refreshVisibleRules);
+		settingsForm.addEventListener('cbi-tab-active', refreshVisibleRules);
 		const proxyPane = settingsForm.querySelector('[data-tab-title][data-tab="proxy"]');
 		const refreshProxy = () => {
 			if (!settingsForm.hidden && proxyPane?.dataset.tabActive === 'true') proxy.refresh();

@@ -1,6 +1,8 @@
 """Exercise the production verifier and rollback with local signed data and no router."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import json
+import os
 import subprocess
 import sys
 
@@ -20,14 +22,22 @@ with TemporaryDirectory() as tmp:
          data/'release-keys/xboxdownload-openwrt-release.pem'], stderr=subprocess.DEVNULL)
     for name in ('rules.awk', 'samples', 'samples-v1', 'srv', 'domains', 'cdn-hosts', 'blocked'):
         (data/name).write_bytes((source/name).read_bytes())
-    script = (source/'common.sh').read_text()+'\n'+(source/'subscription.sh').read_text().split('active=0 previous=0 high=0',1)[1].split('mkdir -p "$RUNDIR" && chmod',1)[0]
+    subscription = (source/'subscription.sh').read_text()
+    script = (source/'common.sh').read_text()+'\n'+subscription[subscription.index('active=0 previous=0 high=0'):]
+    script = script.replace('/etc/crontabs', str(root/'crontabs')).replace('/etc/init.d/cron', 'true')
     script = script.replace('/etc/xboxdownload_openwrt', str(root/'history')).replace('/usr/share/xboxdownload_openwrt', str(data)).replace('/var/run/xboxdownload_openwrt',str(root/'run')).replace('/var/lock/',tmp+'/')
+    script, main = script.split('mkdir -p "$RUNDIR" && chmod', 1)
     script += '''
 flock() { :; }
+date() {
+    if [ "$1" = "+%s %H %H%M %Y-%m-%d" ]; then echo "$TEST_TIME"
+    elif [ "$1" = "-d" ] && [ "$(uname)" = Darwin ]; then command date -r "${2#@}" "$3"
+    else command date "$@"; fi
+}
 download_rule() { cp "$UPDATE_HISTORY/../$1" "$work/$1"; }
 restart_and_wait() { [ ! -f "$RUNDIR/fail" ] || { rm "$RUNDIR/fail"; return 1; }; }
-transaction "$1"
-'''
+case "$1" in status|migrate) ;; *) transaction "$1"; exit $? ;; esac
+''' + 'mkdir -p "$RUNDIR" && chmod' + main
     (root/'test.sh').write_text(script)
     payload = (root/'payload').read_text()
     ns_sample = 'ctest-dl.p01.lp1.ctest.srv.nintendo.net/100m'
@@ -88,6 +98,32 @@ static_sample legacy2
     assert 'srv-host=assets-srvs-net.trafficmanager.net,assets1.xboxlive.cn,80,0,0' in dns
     assert 'http://ctest-dl-lp1.cdn.nintendo.net/old-file' in request
     assert 'assets2.xboxlive.cn/8/' in dns and 'dlassets2.xboxlive.cn/public/' in dns
+    stamp = store/'updated-at'
+    assert stamp.read_text().strip().isdigit()
+    stamp.write_text('1704067200\n')
+
+    def report(now='1704081599 03 0359 2024-01-01'):
+        env = dict(os.environ, TZ='UTC', TEST_TIME=now)
+        return json.loads(subprocess.check_output(['sh', root/'test.sh', 'status'], env=env))
+
+    assert report()['version_label'] == 'v1970.01.01-080140'
+    assert report()['last_update'] == '2024-01-01 00:00'
+    cron = root/'crontabs/root'
+    cron.parent.mkdir()
+    other = '17 4 * * * /bin/other\n'
+    job = f'4 * * * /bin/sh {data}/subscription.sh daily # xboxdownload-rules\n'
+    cron.write_text(other + '17 ' + job + '0 ' + job)
+    check('migrate',0,100)
+    assert cron.read_text() == other + '0 ' + job
+    assert report()['next_check'] == '2024-01-01 04:00'
+    assert report('1704081600 04 0400 2024-01-01')['next_check'] == '2024-01-02 04:00'
+    check('off',0,100)
+    check('migrate',0,100)
+    assert cron.read_text() == other
+    assert report()['auto'] == 0 and report()['next_check'] == ''
+    check('on',0,100)
+    assert cron.read_text() == other + '0 ' + job
+    assert report()['auto'] == 1
     for name in ('domains','cdn-hosts'):
         assert (store/'v100'/name).read_bytes() == (source/name).read_bytes()
     check('sync',0,100)
@@ -112,10 +148,12 @@ static_sample legacy2
     (root/'run/instance').write_text('running')
     (root/'run/fail').touch()
     check('sync',6,100)
+    assert stamp.read_text() == '1704067200\n'
     check('sync',0,101)
     for name in ('domains', 'cdn-hosts', 'samples', 'srv', 'blocked'):
         assert (store/'v101'/name).read_bytes() == (source/name).read_bytes()
     check('sync',0,101)
+    assert stamp.read_text() != '1704067200\n'
     check('rollback',0,100)
     assert 'http://ctest-dl-lp1.cdn.nintendo.net/old-file' in settings()[1]
     check('rollback',0,101)
@@ -152,4 +190,5 @@ static_sample legacy2
         assert host in selected and redirects[host] == 'assets2.xboxlive.cn'
     check('builtin',0,0)
     assert settings() == (dns, request)
+    assert report()['version_label'] == ''
     print('PASS: signed v1/v2 updates, DNS, SRV, sample addresses, rejection, restart failure and rollback')
