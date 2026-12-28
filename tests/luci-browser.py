@@ -1124,6 +1124,28 @@ def check_manual_favorites(browser, theme):
     page.close()
 
 
+def check_running_count(browser, theme):
+    page = browser.new_page()
+    state = initial.copy()
+    serve_luci(page, theme, state, [], [])
+    page.goto(base_url + '/service')
+    stats = page.get_by_role('region', name='运行统计')
+    expect(stats.get_by_text('1/1', exact=True)).to_be_visible()
+    for count, changes in [
+        ('0/1', dict(running=False, upstream_state='unavailable')),
+        ('1/1', dict(running=True, upstream_state='normal')),
+        ('0/1', dict(running=False, error='Service failed to start')),
+        ('1/2', dict(running=True, error='', client=initial['client'] + ',192.168.1.155',
+                     paused_devices='192.168.1.155')),
+        ('0/2', dict(running=False)),
+        ('1/2', dict(running=True)),
+    ]:
+        state.update(changes)
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(stats.get_by_text(count, exact=True)).to_be_visible()
+    page.close()
+
+
 def check_status_scope(browser, theme):
     page = browser.new_page()
     state = dict(initial, _status_calls=[], service_log='Plugin started',
@@ -1394,6 +1416,7 @@ with sync_playwright() as playwright:
     check_device_pause(browser, bootstrap)
     print('PASS: LuCI pauses and resumes individual devices through the draft, including when all are paused')
     check_manual_favorites(browser, bootstrap)
+    check_running_count(browser, bootstrap)
     check_favorite_nodes(browser, bootstrap)
     print('PASS: favorite nodes and notes persist, stay in their target group, and can be tested or removed')
     context = browser.new_context()

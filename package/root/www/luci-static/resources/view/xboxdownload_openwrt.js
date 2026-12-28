@@ -624,14 +624,14 @@ return view.extend({
 				...(data.mode !== 'dns' && data.deployment && data.deployment !== 'gateway' ? [deploymentLabels[data.deployment]] : []), ...(routes.length ? routes : ['下载节点自动解析'])]);
 			const selected = normalizeClients(data.client || '').split(',').filter(Boolean);
 			const pausedDevices = normalizeClients(data.paused_devices || '').split(',');
-			const enabledDevices = data.enabled ? selected.filter(ip => !pausedDevices.includes(ip)).length : 0;
+			const runningDevices = data.enabled && data.running ? selected.filter(ip => !pausedDevices.includes(ip)).length : 0;
 			const counters = data.stats || {};
 			const number = value => value == null ? '—' : value.toLocaleString();
 			const values = {
 				dns_queries: number(counters.dns_queries),
 				http_redirects: data.mode === 'dns' ? '不适用' : number(counters.http_redirects),
 				uptime: formatUptime(counters.uptime),
-				devices: `${enabledDevices}/${selected.length}`,
+				devices: `${runningDevices}/${selected.length}`,
 				dns_fallbacks: number(counters.dns_fallbacks),
 				abnormal_restarts: number(counters.abnormal_restarts)
 			};
