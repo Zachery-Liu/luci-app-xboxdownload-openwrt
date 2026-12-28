@@ -144,6 +144,11 @@ def configure_reply(state, call, requests):
         if failure := state.pop('_configure_error', ''):
             return {'jsonrpc': '2.0', 'id': call.get('id'), 'result': [0, {'error': failure}]}
         extra = json.loads(args['extra'])
+        if 'paused_devices_base' in extra:
+            before = set(extra.pop('paused_devices_base').split(',')) - {''}
+            wanted = set(extra['paused_devices'].split(',')) - {''}
+            current = set(state.get('paused_devices', '').split(',')) - {''}
+            extra['paused_devices'] = ','.join(sorted((current - (before - wanted)) | (wanted - before)))
         state.update(extra)
         state.update({key: args[key] for key in ['client', 'main_ip', 'legacy_ip'] if key in args})
         if 'enabled' in args:
@@ -1047,7 +1052,7 @@ def check_device_pause(browser, theme):
     assert not requests
     apply(page)
     expect(page.get_by_text('已暂停加速', exact=True)).to_be_visible()
-    assert json.loads(requests[-1]['extra']) == {'paused_devices': xbox}
+    assert json.loads(requests[-1]['extra']) == {'paused_devices': xbox, 'paused_devices_base': ''}
     assert state['running'] and state['device_routes'] == route
     page.get_by_role('button', name=f'暂停加速 {second}').click()
     apply(page)
@@ -1059,6 +1064,21 @@ def check_device_pause(browser, theme):
     expect(page.get_by_text('服务运行中', exact=True)).to_be_visible()
     assert state['paused_devices'] == second and state['device_routes'] == route
     assert state['ipv6_devices'] == initial['ipv6_devices'] and state['client'] == f'{xbox},{second}'
+    # Another LuCI session pauses Xbox while this draft resumes the other device.
+    page.get_by_role('button', name=f'继续加速 {second}').click()
+    state['paused_devices'] = f'{xbox},{second}'
+    apply(page)
+    expect(page.get_by_text('继续加速待应用')).to_have_count(0)
+    assert state['paused_devices'] == xbox
+    # A saved draft must preserve a change made before the next page load.
+    page.get_by_role('button', name=f'继续加速 {xbox}').click()
+    page.locator('#view > .cbi-page-actions').get_by_role('button', name='保存', exact=True).click()
+    state['paused_devices'] = f'{xbox},{second}'
+    page.reload()
+    expect(page.get_by_text('继续加速待应用')).to_be_visible()
+    apply(page)
+    expect(page.get_by_text('继续加速待应用')).to_have_count(0)
+    assert state['paused_devices'] == second
     page.close()
 
 

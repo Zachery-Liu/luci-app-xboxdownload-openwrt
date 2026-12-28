@@ -205,6 +205,16 @@ function allDevicesPaused(state) {
 	return Boolean(state.client) && sameSetting('paused_devices', state.client, state.paused_devices);
 }
 
+function mergePauses(base, draft, current) {
+	const addresses = value => new Set(normalizeClients(value || '').split(',').filter(Boolean));
+	const before = addresses(base);
+	const wanted = addresses(draft);
+	const merged = addresses(current);
+	for (const ip of before) if (!wanted.has(ip)) merged.delete(ip);
+	for (const ip of wanted) if (!before.has(ip)) merged.add(ip);
+	return Array.from(merged).join(',');
+}
+
 function formatUptime(seconds) {
 	if (seconds == null) return '—';
 	const days = Math.floor(seconds / 86400);
@@ -722,6 +732,7 @@ return view.extend({
 			speed.refresh();
 			try {
 				const extra = Object.fromEntries(extraKeys.filter(key => key in patch).map(key => [key, patch[key]]));
+				if ('paused_devices' in extra) extra.paused_devices_base = formBase.paused_devices || '';
 				let response = await configure(patch.client, patch.main_ip, patch.legacy_ip, enabled,
 					JSON.stringify(extra), 1);
 				const job = response?.job;
@@ -749,7 +760,10 @@ return view.extend({
 				const saved = await getStatus(visibleLogs(), 1);
 				lastConflictCheck = Date.now();
 				if (typeof saved?.enabled !== 'boolean' || (enabled != null && saved.enabled !== Boolean(enabled)) ||
-					Object.entries(patch).some(([key, value]) => !sameSetting(key, value, saved[key])))
+					Object.entries(patch).some(([key, value]) => {
+						if (key === 'paused_devices') value = mergePauses(extra.paused_devices_base, value, saved[key]);
+						return !sameSetting(key, value, saved[key]);
+					}))
 					throw new Error('Could not verify applied settings');
 				update(saved);
 				return true;
@@ -790,6 +804,7 @@ return view.extend({
 			await save(0);
 		});
 		function storePending(draft) {
+			if (draft && 'paused_devices' in draft.patch) draft.pauseBase = formBase.paused_devices || '';
 			pending = draft;
 			return session.setLocalData(pendingKey, draft);
 		}
@@ -823,7 +838,10 @@ return view.extend({
 			if (discardDraft) storePending(null);
 			if (pending?.settings && !pending.patch)
 				notify('旧版暂存草稿无法区分已修改的字段，已载入路由器当前设置，请重新核对。', 'warning');
-			restoreFields(pending?.patch);
+			const patch = { ...pending?.patch };
+			if ('paused_devices' in patch && typeof pending.pauseBase === 'string')
+				patch.paused_devices = mergePauses(pending.pauseBase, patch.paused_devices, state.paused_devices);
+			restoreFields(patch);
 			speed.restoreDraft(pending?.speedSettings);
 		};
 		this.submitSettings = async function() {

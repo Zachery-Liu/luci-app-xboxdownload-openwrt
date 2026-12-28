@@ -311,7 +311,7 @@ status() {
 write_settings() {
 	local key value
 	{
-		for key in $SETTINGS_KEYS; do
+		for key in ${1:-$SETTINGS_KEYS}; do
 			eval "value=\${$key}"
 			# UCI drops empty values, so keep explicit clears distinct from legacy defaults.
 			case "$key" in ipv6_devices|main2_ip|legacy2_ip) value=${value:-none} ;; esac
@@ -330,10 +330,11 @@ apply_service_state() {
 }
 
 configure_settings() {
-	local validation previous previous_enabled extra key type apply_error rollback_error detail pause_supplied=0 client_supplied=0
-	local remaining removed previous_backend previous_path backend nginx_binary previous_run diagnostic_run=''
+	local extra key type pause_supplied=0 client_supplied=0 pause_base
+	local remaining removed previous_enabled previous_backend previous_path saved_pauses
 	load_settings
 	previous_enabled=$enabled
+	saved_pauses=$paused_devices
 	previous_backend=${http_backend-auto}
 	previous_path=$nginx_path
 	json_get_vars extra
@@ -371,12 +372,55 @@ configure_settings() {
 				[ "$key" != paused_devices ] || pause_supplied=1
 			fi
 		done
+		# Merge only the devices edited in this draft with the latest saved list.
+		if json_get_type type paused_devices_base; then
+			[ "$type:$pause_supplied" = string:1 ] || { result invalid; return; }
+			json_get_var pause_base paused_devices_base
+			pause_base=$(normalize_clients "$pause_base") || { result paused_devices; return; }
+			client=$(normalize_clients "$client") || { result client; return; }
+			paused_devices=$(normalize_paused_devices "$paused_devices") || { result paused_devices; return; }
+			saved_pauses=$(normalize_clients "$saved_pauses") || { result paused_devices; return; }
+			removed=$(clients_without "$pause_base" "$paused_devices")
+			remaining=$(clients_without "$saved_pauses" "$removed")
+			removed=$(clients_without "$remaining" "$client")
+			remaining=$(clients_without "$remaining" "$removed")
+			paused_devices="$remaining,$(clients_without "$paused_devices" "$pause_base")"
+		fi
 	fi
 	if [ "$client_supplied:$pause_supplied" = 1:0 ] && [ -n "$paused_devices" ]; then
 		remaining=$(normalize_clients "$client") || { result client; return; }
 		removed=$(clients_without "$paused_devices" "$remaining")
 		paused_devices=$(clients_without "$paused_devices" "$removed")
 	fi
+	apply_settings "$previous_enabled"
+}
+
+set_device_paused() {
+	local ip paused type previous_backend previous_path
+	json_get_type type ip && [ "$type" = string ] || { result invalid; return; }
+	json_get_type type paused && [ "$type" = int ] || { result invalid; return; }
+	json_get_vars ip paused
+	case "$paused" in 0|1) ;; *) result invalid; return ;; esac
+	client_ipv4 "$ip" || { result invalid; return; }
+	# The worker holds the same configuration lock as LuCI and rule updates.
+	load_settings
+	client=$(normalize_clients "$client") || { result client; return; }
+	case ",$client," in *",$ip,"*) ;; *) result paused_devices; return ;; esac
+	paused_devices=$(normalize_paused_devices "$paused_devices") || { result paused_devices; return; }
+	case ",$paused_devices," in
+		*",$ip,"*) [ "$paused" = 1 ] && { result ''; return; }
+			paused_devices=$(clients_without "$paused_devices" "$ip") ;;
+		*) [ "$paused" = 0 ] && { result ''; return; }
+			paused_devices="${paused_devices:+$paused_devices,}$ip" ;;
+	esac
+	previous_backend=$http_backend
+	previous_path=$nginx_path
+	apply_settings "$enabled" paused_devices
+}
+
+apply_settings() {
+	local validation previous previous_enabled=$1 apply_error rollback_error detail
+	local backend nginx_binary previous_run diagnostic_run=''
 	lan_ip=
 	lan_network || { [ "$enabled" != 1 ] || { result lan; return; }; }
 	validation=$(validate_settings) || { result "$validation"; return; }
@@ -385,7 +429,7 @@ configure_settings() {
 	paused_devices=$(normalize_paused_devices "$paused_devices")
 	# Reject an unavailable choice before interrupting a working listener.
 	if [ "$previous_backend" != "$http_backend" ] || [ "$previous_path" != "$nginx_path" ] ||
-		{ [ "$enabled" = 1 ] && ! all_devices_paused; }; then
+		{ [ "$enabled" = 1 ] && [ -n "$(clients_without "$client" "$paused_devices")" ]; }; then
 		nginx_binary=$(resolve_nginx "$nginx_path") || nginx_binary=
 		if [ "$previous_path" != "$nginx_path" ] && [ -n "$nginx_path" ] && [ -z "$nginx_binary" ]; then
 			result nginx_path
@@ -401,13 +445,13 @@ configure_settings() {
 	fi
 	previous=$(uci -q export xboxdownload_openwrt) || { result save; return; }
 
-	if ! write_settings; then
+	if ! write_settings "${2:-}"; then
 		uci -q revert xboxdownload_openwrt
 		result save
 		return
 	fi
 	previous_run=$(cat "$RUNDIR/diagnostic-current" 2>/dev/null)
-	if apply_service_state "$enabled"; then
+	if [ "${2:-}:$enabled" = paused_devices:0 ] || apply_service_state "$enabled"; then
 		result ''
 		return
 	fi
@@ -482,6 +526,7 @@ configuration_worker() {
 	if json_load "$(cat "$job/request")"; then
 		case "$2" in
 			mihomo) mihomo_settings ;;
+			set_device_paused) set_device_paused ;;
 			passwall|passwall2)
 				local action='' revision=''
 				json_get_var action action
@@ -535,7 +580,7 @@ configure() (
 	json_get_var background background
 	# The worker inherits the transaction lock and owns the rollback even if rpcd kills its caller.
 	"$0" worker "$job" "${2:-settings}" </dev/null >/dev/null 2>&1 &
-	if [ "$background" = 1 ] || [ "$2" = mihomo ] || [ "$2" = passwall ] || [ "$2" = passwall2 ]; then
+	if [ "$background" = 1 ] || [ -n "$2" ]; then
 		json_init
 		json_add_string job "${job##*/}"
 		json_dump
@@ -862,7 +907,7 @@ probe() {
 }
 
 case "$1:$2" in
-	list:) echo '{"status":{"logs":"","check_conflict":1},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"dns_trace_start":{"address":""},"dns_trace_status":{"job":""},"nat_diagnostics":{"address":""},"passwall_status":{},"passwall_sync":{"action":"","revision":""},"passwall2_status":{},"passwall2_sync":{"action":"","revision":""},"mihomo_status":{},"mihomo_sync":{"core":"","action":""},"rules_status":{},"rules_apply":{"action":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
+	list:) echo '{"status":{"logs":"","check_conflict":1},"configure":{"client":"","main_ip":"","legacy_ip":"","enabled":0,"extra":"","background":0},"set_device_paused":{"ip":"","paused":0},"configure_status":{"job":""},"validate_addresses":{"kind":"","addresses":""},"validate_backup":{"settings":""},"probe":{"group":"","ip":"","timeout":3,"sample":50,"family":4,"file":"","ping_only":0,"max_bytes":0},"import_nodes":{"source":"","channel":""},"clear_logs":{},"export_diagnostic_log":{"scope":""},"dns_trace_start":{"address":""},"dns_trace_status":{"job":""},"nat_diagnostics":{"address":""},"passwall_status":{},"passwall_sync":{"action":"","revision":""},"passwall2_status":{},"passwall2_sync":{"action":"","revision":""},"mihomo_status":{},"mihomo_sync":{"core":"","action":""},"rules_status":{},"rules_apply":{"action":""},"update_status":{},"update_check":{},"update_start":{"version":""}}' ;;
 	call:status) status ;;
 	call:passwall_status|call:passwall2_status) exec sh "$DATA/passwall.sh" status "" "${2%_status}" ;;
 	call:passwall_sync|call:passwall2_sync)
@@ -889,10 +934,10 @@ case "$1:$2" in
 		json_load "$(cat)" && json_get_var version version || { result invalid; exit; }
 		exec "$DATA/update" start "$version"
 		;;
-	call:configure)
+	call:configure|call:set_device_paused)
 		request=$(cat)
 		json_load "$request" || { result invalid; exit; }
-		configure "$request"
+		if [ "$2" = configure ]; then configure "$request"; else configure "$request" "$2"; fi
 		;;
 	call:dns_trace_start|call:dns_trace_status|dns_trace_worker:*)
 		. "$DATA/dns-trace.sh"

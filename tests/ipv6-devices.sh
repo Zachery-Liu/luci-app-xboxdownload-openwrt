@@ -178,6 +178,38 @@ echo 'PASS: secondary IPs follow their own default or device primary, preserve o
 assert_rpc_error '' configure '{"enabled":0,"client":"192.0.2.2,192.0.2.3","extra":"{\"ipv6_devices\":\"192.0.2.2/02:00:00:00:00:56/dns,192.0.2.3/02:00:00:00:00:55/block\",\"device_routes\":\"192.0.2.2/0/198.51.100.2///2606:4700::1111/////,192.0.2.3/0//93.184.216.30///////\"}"}'
 assert_rpc_error invalid configure '{"extra":"{\"avoid_uu\":\"2\"}"}'
 assert_rpc_error paused_devices configure '{"extra":"{\"paused_devices\":\"192.0.2.4\"}"}'
+device_pause() {
+	local job
+	job=$(printf '%s\n' "$2" | rpc set_device_paused | python3 -c 'import json, sys; print(json.load(sys.stdin)["job"])')
+	python3 - "$root" "$job" "$1" <<'PY'
+import json, subprocess, sys, time
+root, job, expected = sys.argv[1:]
+for _ in range(100):
+    reply = json.loads(subprocess.check_output(
+        ['chroot', root, '/usr/libexec/rpcd/xboxdownload_openwrt', 'call', 'configure_status'],
+        input=json.dumps({'job': job}).encode()))
+    if not reply.get('pending'):
+        assert reply['error'] == expected, reply
+        break
+    time.sleep(0.05)
+else:
+    raise AssertionError('Device pause job did not finish')
+PY
+}
+device_pause invalid '{"ip":"192.0.2.2"}'
+device_pause invalid '{"ip":"192.0.2.2","paused":"1"}'
+device_pause invalid '{"ip":"192.0.2.2","paused":2}'
+device_pause invalid '{"ip":"192.0.2.2,192.0.2.3","paused":1}'
+device_pause paused_devices '{"ip":"192.0.2.4","paused":1}'
+device_pause '' '{"ip":"192.0.2.2","paused":1,"enabled":1}'
+device_pause '' '{"ip":"192.0.2.2","paused":1}'
+[ "$(uci_test get xboxdownload_openwrt.main.enabled)" = 0 ]
+[ "$(uci_test get xboxdownload_openwrt.main.paused_devices)" = 192.0.2.2 ]
+assert_rpc_error '' configure '{"extra":"{\"paused_devices\":\"192.0.2.3\",\"paused_devices_base\":\"\"}"}'
+[ "$(uci_test get xboxdownload_openwrt.main.paused_devices)" = 192.0.2.2,192.0.2.3 ]
+device_pause '' '{"ip":"192.0.2.2","paused":0}'
+[ "$(uci_test get xboxdownload_openwrt.main.paused_devices)" = 192.0.2.3 ]
+echo 'PASS: a single device change and a stale LuCI draft preserve each other and the main switch'
 assert_rpc_error '' configure '{"enabled":1,"extra":"{\"paused_devices\":\"192.0.2.2,192.0.2.3\"}"}'
 rpc status </dev/null | python3 -c '
 import json, sys
