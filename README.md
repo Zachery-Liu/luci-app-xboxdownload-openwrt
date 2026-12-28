@@ -28,6 +28,8 @@
 
 - 为最多 8 台设备分别配置 DNS、IPv6 策略和 CDN 下载线路。
 - 支持「DNS + HTTP 302」和「仅 DNS 选点」，可在 LuCI 导入、测速并选用节点。
+- 默认按设备避让 UU 加速。可选用试验性兼容模式，为 OpenClash、Nikki、PassWall 和 PassWall 2 添加 Xbox 下载直连规则。
+- 支持单独更新签名规则包，可开启每日 04:00 自动检查，也可回退或恢复内置规则。
 - 在 LuCI 查看服务状态、运行统计和转发日志，也能导出启动诊断日志和备份配置。
 
 ## 快速开始
@@ -60,6 +62,7 @@ sh "$installer"
 - [快速开始](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/快速开始) · 安装插件、添加设备、核对 Xbox DNS 和试下载
 - [手动安装签名版](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/安装与更新#手动安装签名版) · 下载附件、校验和验签
 - [更新和卸载](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/安装与更新#升级与卸载) · GitHub 签名版可在「关于」页更新，iStore 管理的版本在 iStore 更新
+- [规则更新](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/规则更新) · [加速器避让](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/加速器避让) · [透明代理兼容模式](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/透明代理兼容模式)
 - [故障排查](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/状态与故障排查) · 启动失败、端口冲突、DNS 和日志
 - [编译进固件](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/编译进固件) · 从源码 feed 把插件内置到 OpenWrt 或兼容的 LEDE 固件
 
@@ -81,9 +84,15 @@ sh "$installer"
 
 ### 设备管理
 
-按设备配置加速地址与 IPv6 策略。
+按设备配置加速地址与 IPv6 策略，查看哪些设备已避让 UU。下图为开发版。
 
 ![设备管理](docs/screenshots/devices.png)
+
+### 下载链路诊断（开发版）
+
+在「设备」页点击「[下载链路诊断](https://github.com/Zachery-Liu/luci-app-xboxdownload-openwrt/wiki/下载链路诊断)」。路由器按该设备已应用的线路和当前规则检查 Xbox IPv4 解析、SRV 记录及 HTTP 跳转，再向 CDN 请求 1 KiB 样本。仅 DNS 直连时跳过跳转，手动暂停或正在避让 UU 时跳过诊断。
+
+![下载链路诊断](docs/screenshots/download-diagnostics.png)
 
 ### CDN 节点测速
 
