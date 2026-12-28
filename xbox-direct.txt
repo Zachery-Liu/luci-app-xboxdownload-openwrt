@@ -1,0 +1,4 @@
+assets1.xboxlive.cn
+assets2.xboxlive.cn
+dlassets.xboxlive.cn
+dlassets2.xboxlive.cn
