@@ -383,6 +383,7 @@ return baseclass.extend({
 		function draw() {
 			count.textContent = entries.size + ' / ' + maxDevices + ' 台';
 			add.disabled = entries.size >= maxDevices;
+			const avoided = new Set((state.uu_avoided || '').split(','));
 			const savedPauses = new Set((state.paused_devices || '').split(/[\s,]+/));
 			const savedDevices = new Set((state.client || '').split(/[\s,]+/));
 			const rows = Array.from(entries, ([ip, profile]) => {
@@ -399,7 +400,7 @@ return baseclass.extend({
 				});
 				const remove = button('移除', 'remove', '移除设备 ' + ip);
 				const diagnose = button('DNS 接管诊断', 'action', 'DNS 接管诊断 ' + ip);
-				diagnose.hidden = !writable || !state.running || !savedDevices.has(ip) || savedPauses.has(ip);
+				diagnose.hidden = !writable || !state.running || !savedDevices.has(ip) || savedPauses.has(ip) || avoided.has(ip);
 				diagnose.addEventListener('click', () => diagnoseDns(ip));
 				const nat = button('NAT 连接排查', 'action', 'NAT 连接排查 ' + ip);
 				nat.hidden = !savedDevices.has(ip);
@@ -411,7 +412,7 @@ return baseclass.extend({
 				});
 				const policy = profile.route ? E('div', {}, [modes[profile.mode], E('small', { class: 'xb-node' }, ['自定义线路'])]) : modes[profile.mode];
 				const savedPause = savedPauses.has(ip);
-				const pauseStatus = profile.paused === savedPause ? savedPause ? '已暂停加速' : '' :
+				const pauseStatus = profile.paused === savedPause ? savedPause ? '已暂停加速' : avoided.has(ip) ? '已避让 UU' : '' :
 					profile.paused ? '暂停待应用' : '继续加速待应用';
 				const label = name || '未命名设备';
 				return [pauseStatus ? E('div', {}, [label, E('small', { class: 'xb-node' }, [pauseStatus])]) : label,
@@ -616,7 +617,9 @@ return baseclass.extend({
 					reports.push('路由器记录的 MAC 为 ' + device.mac + '，请确认设备。');
 				const ipv6 = device?.ipv6.find(value => /^[23][0-9a-f]{3}:/i.test(value)) || device?.ipv6[0];
 				address6.value = ipv6 || '未发现';
-				if (state.running && (state.client || '').split(',').includes(ip) &&
+				if ((state.uu_avoided || '').split(',').includes(ip)) {
+					reports.push('已避让 UU');
+				} else if (state.running && (state.client || '').split(',').includes(ip) &&
 				    !(state.paused_devices || '').split(/[\s,]+/).includes(ip)) {
 					reports.push('IPv4 加速已启用');
 					const currentMode = profiles(state.ipv6_devices).get(ip)?.mode;
@@ -777,7 +780,7 @@ return baseclass.extend({
 			},
 			update: function(data) {
 				const changed = data.running !== state.running || data.client !== state.client ||
-					data.paused_devices !== state.paused_devices;
+					data.paused_devices !== state.paused_devices || data.uu_avoided !== state.uu_avoided;
 				state = data;
 				if (changed) draw();
 			},

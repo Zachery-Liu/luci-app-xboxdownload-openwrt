@@ -235,6 +235,7 @@ write_ipv6_dns_firewall() {
 		set dns_clients { type ether_addr; elements = { $1 }; }
 			chain dns6_request_zone {
 				type filter hook prerouting priority raw; policy accept;
+				$uu_guard6
 				iifname "$lan_dev" ether saddr @dns_clients meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr . iif type local ct zone set $DNS_ZONE
 			}
 			chain dns6_reply_zone {
@@ -243,6 +244,7 @@ write_ipv6_dns_firewall() {
 			}
 			chain select_xbox_ipv6_dns {
 				type nat hook prerouting priority ${dns_nat_priority:-$DNS_NAT_PRIORITY}; policy accept;
+				$uu_guard6
 				$(write_profile_dns_rules 6)
 				iifname "$lan_dev" ether saddr @dns_clients meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 fib daddr . iif type local counter redirect to :$DNS_PORT
 			}
@@ -262,10 +264,12 @@ write_ipv6_block_firewall() {
 			set blocked_clients { type ether_addr; elements = { $1 }; }
 			chain restrict_xbox_ipv6_dns {
 				type filter hook input priority -5; policy accept;
+				$uu_guard6
 				iifname "$lan_dev" ether saddr @blocked_clients meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 counter reject with icmpv6 type admin-prohibited
 			}
 			chain restrict_xbox_ipv6_forward {
 				type filter hook forward priority -5; policy accept;
+				$uu_guard6
 				iifname "$lan_dev" ether saddr @blocked_clients ip6 daddr 2000::/3 counter reject with icmpv6 type admin-prohibited
 			}
 	EOF
@@ -273,6 +277,14 @@ write_ipv6_block_firewall() {
 
 write_firewall() {
 	local policy=${1:-active} http_rule='' tcp_ports dns_ports=$DNS_PORT dns_macs blocked_macs='' row address mac guard='' accept_dns='' accept_tcp=''
+	local uu_set='' uu_reply='' uu_side='' uu_guard6=''
+	if [ "${avoid_uu:-0}:$policy" = 1:active ]; then
+		uu_set='set uu_bypass { type ipv4_addr; }'
+		guard='ip saddr @uu_bypass return'
+		uu_side=$guard
+		uu_reply='ip daddr @uu_bypass return'
+		uu_guard6='ether saddr @uu_bypass6 return'
+	fi
 	local destination=@https_aliases input_guard='' side_chain='' pool
 	local http_request_zone='' http_reply_zone='' https_rule='' https_map=''
 	if [ -s "$DNS_PROFILES" ]; then
@@ -308,6 +320,7 @@ write_firewall() {
 				if [ "${deployment:-gateway}" = aliases ]; then
 					side_chain="chain side_return {
 						type nat hook postrouting priority 99; policy accept;
+						$uu_side
 						iifname \"$lan_dev\" oifname \"$lan_dev\" ip saddr { $client } ct status dnat ct original ip daddr @https_aliases meta l4proto { tcp, udp } th dport 443 snat to $lan_ip
 					}"
 				fi
@@ -325,6 +338,7 @@ write_firewall() {
 		delete table inet xboxdownload_openwrt_ipv6
 		table ip xboxdownload_openwrt {
 		$https_map
+		$uu_set
 		$side_chain
 	EOF
 	if [ "$policy" != bypass ]; then
@@ -340,6 +354,7 @@ write_firewall() {
 			}
 			chain reply_zone {
 				type filter hook output priority raw; policy accept;
+				$uu_reply
 				ip saddr $lan_ip ip daddr { $client } meta l4proto { tcp, udp } th sport { $dns_ports } ct zone set $DNS_ZONE
 				$http_reply_zone
 			}
@@ -378,6 +393,7 @@ write_firewall() {
 	[ "$policy" = bypass ] || blocked_macs=$(ipv6_policy_macs block)
 	[ -n "$dns_macs$blocked_macs" ] || return 0
 	printf '%s\n' 'table inet xboxdownload_openwrt_ipv6 {'
+	[ -z "$uu_guard6" ] || printf '%s\n' 'set uu_bypass6 { type ether_addr; }'
 	[ -z "$dns_macs" ] || write_ipv6_dns_firewall "$dns_macs" "$policy"
 	[ -z "$blocked_macs" ] || write_ipv6_block_firewall "$blocked_macs"
 	printf '%s\n' '}'
@@ -495,7 +511,7 @@ start_service() {
 	with_service_lock prepare_instance "$token" || { report_error 'Could not prepare the service instance'; return 1; }
 	procd_open_instance service
 	procd_set_param command "$DATA/supervise" "$token" "$lan_ip" "$mode" "$upstream" "$dns_ipv6" \
-		"$probe_domain" "$use_default_upstream" "$log_mode" "$DNS_PORT" "$HTTP_PORT" "$backend" "$nginx_binary" "$deployment" "$lan_dev" "$client"
+		"$probe_domain" "$use_default_upstream" "$log_mode" "$DNS_PORT" "$HTTP_PORT" "$backend" "$nginx_binary" "$deployment" "$lan_dev" "$client" "$avoid_uu" "$ipv6_devices"
 	procd_set_param respawn 3600 1 5
 	procd_set_param term_timeout 3
 	procd_set_param stderr 1

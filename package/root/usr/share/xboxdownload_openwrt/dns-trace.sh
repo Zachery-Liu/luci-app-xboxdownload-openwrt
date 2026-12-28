@@ -18,6 +18,7 @@ dns_trace_start() (
 	case ",$active_clients," in *",$address,"*) ;; *) result inactive; return ;; esac
 	case ",$(normalize_paused_devices "$paused_devices")," in *",$address,"*) result inactive; return ;; esac
 	service_ready "$instance" || { result inactive; return; }
+	case ",$(cat "$RUNDIR/uu-avoided" 2>/dev/null)," in *",$address,"*) result inactive; return ;; esac
 	mkdir -p "$DNS_TRACE_DIR" || { result trace_failed; return; }
 	command exec 7>"$DNS_TRACE_DIR/lock" || { result trace_failed; return; }
 	flock -xn 7 || { result busy; return; }

@@ -257,6 +257,18 @@ status() {
 	if [ -n "$nginx_binary" ]; then json_add_boolean nginx 1; else json_add_boolean nginx 0; fi
 	json_close_object
 	json_add_boolean running "$running"
+	local uu_ips='' uu_state=unknown avoided=''
+	if uu_ips=$(uu_devices); then
+		if [ -n "$uu_ips" ]; then uu_state=active
+		elif uu_running; then uu_state=idle
+		else uu_state=stopped; fi
+	fi
+	if [ "$running" = 1 ] && [ -r "$RUNDIR/uu-avoided" ]; then
+		read -r avoided < "$RUNDIR/uu-avoided"
+	fi
+	json_add_string uu_state "$uu_state"
+	json_add_string uu_devices "$uu_ips"
+	json_add_string uu_avoided "$avoided"
 	[ "$enabled" = 1 ] && json_add_boolean enabled 1 || json_add_boolean enabled 0
 	[ "$dns" = true ] && json_add_boolean dns_running 1 || json_add_boolean dns_running 0
 	[ "$http" = true ] && json_add_boolean http_running 1 || json_add_boolean http_running 0
@@ -547,10 +559,10 @@ validate_backup() (
 	paused_devices=
 	# Older backups lack secondary overrides, configurable ports and HTTP backends.
 	# shellcheck disable=SC2034
-	local dns_port=$DNS_PORT http_port=$HTTP_PORT http_backend=auto nginx_path='' deployment=gateway alias_start='' main2_ip='' legacy2_ip=''
+	local avoid_uu=1 dns_port=$DNS_PORT http_port=$HTTP_PORT http_backend=auto nginx_path='' deployment=gateway alias_start='' main2_ip='' legacy2_ip=''
 	for key in client main_ip legacy_ip $EXTRA_KEYS; do
 		case "$key" in
-			paused_devices|dns_port|http_port|http_backend|nginx_path|deployment|alias_start|main2_ip|legacy2_ip)
+			avoid_uu|paused_devices|dns_port|http_port|http_backend|nginx_path|deployment|alias_start|main2_ip|legacy2_ip)
 				json_get_type type "$key" || continue ;;
 		esac
 		json_get_type type "$key" && [ "$type" = string ] || { result invalid; return; }

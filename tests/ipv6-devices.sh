@@ -176,6 +176,7 @@ EOF
 assert_rpc_error '' configure '{"main_ip":"","legacy_ip":""}'
 echo 'PASS: secondary IPs follow their own default or device primary, preserve overrides and allow automatic DNS'
 assert_rpc_error '' configure '{"enabled":0,"client":"192.0.2.2,192.0.2.3","extra":"{\"ipv6_devices\":\"192.0.2.2/02:00:00:00:00:56/dns,192.0.2.3/02:00:00:00:00:55/block\",\"device_routes\":\"192.0.2.2/0/198.51.100.2///2606:4700::1111/////,192.0.2.3/0//93.184.216.30///////\"}"}'
+assert_rpc_error invalid configure '{"extra":"{\"avoid_uu\":\"2\"}"}'
 assert_rpc_error paused_devices configure '{"extra":"{\"paused_devices\":\"192.0.2.4\"}"}'
 assert_rpc_error '' configure '{"enabled":1,"extra":"{\"paused_devices\":\"192.0.2.2,192.0.2.3\"}"}'
 rpc status </dev/null | python3 -c '
@@ -521,8 +522,12 @@ wait_dns_answer() {
 }
 wait_dns_answer 192.0.2.1 assets1.xboxlive.com 93.184.216.50
 wait_dns_answer 198.51.100.2 ordinary.test 93.184.216.41
+# Pin the captured UU session independently of future changes to the published profile.
+echo 'uu uuplugin XU_ACC_DEVICE_ _filter,_mangle,_nat' > "$root/usr/share/xboxdownload_openwrt/accelerators"
 chroot "$root" sh /tmp/generate.sh
-chroot "$root" /usr/share/xboxdownload_openwrt/supervise dual-stack-test 192.0.2.1 redirect '' '[fe80::1%br-xbtest]:25353' '' 1 all &
+chroot "$root" /usr/share/xboxdownload_openwrt/supervise dual-stack-test 192.0.2.1 redirect '' '[fe80::1%br-xbtest]:25353' '' 1 all \
+	25353 18080 uhttpd '' gateway br-xbtest '192.0.2.2,192.0.2.4,192.0.2.5,192.0.2.3' 1 \
+	'192.0.2.2/02:00:00:00:00:56/dns,192.0.2.4/02:00:00:00:00:54/dns,192.0.2.5/02:00:00:00:00:53/block,192.0.2.3//system' &
 supervisor=$!
 children="$children $supervisor"
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -561,6 +566,40 @@ expect 192.0.0.8 "$xbox" @fd10::1 assets1.xboxlive.com A +tcp
 expect 93.184.216.50 "$other" @fd10::1 assets1.xboxlive.com A
 chroot "$root" nft delete table inet dnsmasq
 echo 'PASS: selected devices reach the plugin before system DNS redirect over IPv4 and IPv6 TCP and UDP'
+
+# Replay UU's per-device table lifecycle without running the external accelerator.
+wait_uu() {
+	for attempt in $(seq 1 50); do
+		if grep -Fxq "$1" "$root/tmp/run/xboxdownload_openwrt/uu-avoided"; then return 0; fi
+		sleep 0.2
+	done
+	echo "UU state did not converge to <$1>" >&2
+	exit 1
+}
+chroot "$root" nft -f - <<'EOF'
+add table ip XU_ACC_MAIN_filter
+add table ip XU_ACC_DEVICE_192.0.2.20_nat
+add table ip XU_ACC_DEVICE_192.0.2.2_filter
+add table ip6 XU_ACC_DEVICE_192.0.2.2_mangle
+EOF
+wait_uu 192.0.2.2
+rpc status </dev/null | python3 -c '
+import json, sys
+status = json.load(sys.stdin)
+assert status["uu_state"] == "active" and status["avoid_uu"] == "1", status
+assert sorted(status["uu_devices"].split(",")) == ["192.0.2.2", "192.0.2.20"], status
+'
+expect 93.184.216.50 "$xbox" @192.0.2.1 assets1.xboxlive.com A
+expect 93.184.216.50 "$xbox" @fd10::1 assets1.xboxlive.com A +tcp
+expect 2606:4700::1111 "$second" @fd10::1 assets1.xboxlive.com AAAA
+chroot "$root" nft delete table ip XU_ACC_DEVICE_192.0.2.2_filter
+chroot "$root" nft delete table ip6 XU_ACC_DEVICE_192.0.2.2_mangle
+wait_uu ''
+chroot "$root" nft delete table ip XU_ACC_DEVICE_192.0.2.20_nat
+chroot "$root" nft delete table ip XU_ACC_MAIN_filter
+expect 192.0.0.8 "$xbox" @192.0.2.1 assets1.xboxlive.com A
+expect 192.0.0.8 "$xbox" @fd10::1 assets1.xboxlive.com A +tcp
+echo 'PASS: UU bypass and recovery affect only the matching device on both IP families'
 
 expect 192.0.0.8 "$xbox" @192.0.2.1 assets1.xboxlive.com A
 nsenter -t "$xbox" -n dig +tries=1 +time=2 +noall +answer @192.0.2.1 assets1.xboxlive.com A |

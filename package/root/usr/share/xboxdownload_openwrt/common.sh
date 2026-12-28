@@ -32,7 +32,7 @@ HTTPS_ORIGINS="$RUNDIR/https-origins"
 DNS_PROFILES="$RUNDIR/dns-profiles"
 NODE_KEYS="main_ip legacy_ip global_ip app_ip ps_ip ns_ip ea_ip battle_ip main2_ip legacy2_ip"
 LEGACY_IPV6_KEYS="ipv6_dns ipv6_block ipv6_block_ip ipv6_block_mac"
-EXTRA_KEYS="upstream probe_domain global_ip app_ip ps_ip ns_ip ea_ip battle_ip mode deployment alias_start filter_aaaa dns_port http_port http_backend nginx_path log_mode log_path ipv6_devices device_routes paused_devices main2_ip legacy2_ip"
+EXTRA_KEYS="upstream probe_domain global_ip app_ip ps_ip ns_ip ea_ip battle_ip mode deployment alias_start filter_aaaa dns_port http_port http_backend nginx_path log_mode log_path ipv6_devices device_routes paused_devices avoid_uu main2_ip legacy2_ip"
 SETTINGS_KEYS="enabled client main_ip legacy_ip $EXTRA_KEYS"
 
 rule_selection() {
@@ -212,6 +212,39 @@ normalize_clients() {
 	printf '%s' "$chosen"
 }
 
+load_uu_profile() {
+	local file="$DATA/accelerators" id
+	while read -r id uu_process uu_prefix uu_suffixes; do
+		[ "$id" != uu ] || return 0
+	done < "$file"
+	return 1
+}
+
+uu_running() {
+	load_uu_profile && pidof "$uu_process" >/dev/null 2>&1
+}
+
+# Only device tables indicate acceleration. The MAIN tables also exist at idle.
+# Never pass a table name through to nft. Return canonical IPv4 addresses only.
+uu_devices() {
+	local tables
+	load_uu_profile || return 1
+	tables=$(nft list tables 2>/dev/null) || return 1
+	case "$tables" in *"$uu_prefix"*) ;; *) return 0 ;; esac
+	printf '%s\n' "$tables" | awk -v clients="${1:-}" -v prefix="$uu_prefix" -v suffixes="$uu_suffixes" '
+		$1 == "table" && ($2 == "ip" || $2 == "ip6") && NF == 3 {
+			if (index($3,prefix)!=1) next
+			tail=substr($3,length(prefix)+1)
+			pos=index(tail,"_")
+			if (!pos || !index("," suffixes ",", "," substr(tail,pos) ",")) next
+			ip=substr(tail,1,pos-1)
+			if (split(ip,a,"[.]") != 4) next
+			for (i=1;i<=4;i++) if (a[i] !~ /^(0|[1-9][0-9]*)$/ || length(a[i])>3 || a[i]>255) next
+			if (clients && !index("," clients ",", "," ip ",")) next
+			if (!seen[ip]++) { printf "%s%s", sep, ip; sep="," }
+		}'
+}
+
 clients_without() {
 	local address remaining=
 	for address in $(printf '%s\n' "$1" | tr ',' ' '); do
@@ -370,6 +403,7 @@ load_settings() {
 		default=
 		case "$key" in
 			enabled|filter_aaaa|log_path|ipv6_dns|ipv6_block) default=0 ;;
+			avoid_uu) default=1 ;;
 			mode) default=redirect ;;
 			deployment) default=gateway ;;
 			dns_port) default=$DNS_PORT ;;
@@ -422,6 +456,7 @@ validate_settings() {
 		printf listener_ports
 		return 1
 	fi
+	case "${avoid_uu-1}" in 0|1) ;; *) printf invalid; return 1 ;; esac
 	case "$enabled:$filter_aaaa:$log_path" in
 		[01]:[01]:[01]) ;; *) printf invalid; return 1 ;;
 	esac

@@ -1,5 +1,6 @@
 config xboxdownload_openwrt 'main'
 	option enabled '0'
+	option avoid_uu '1'
 	option client ''
 	option main_ip ''
 	option main2_ip 'none'

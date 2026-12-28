@@ -964,6 +964,7 @@ def check_config_backup(browser, theme):
     route = '192.168.1.155/0//93.184.216.30///////'
     settings = dict(backup['settings'], client='192.168.1.155', main_ip='93.184.216.31',
                     ipv6_devices='192.168.1.155/02:00:00:00:00:55/dns', device_routes=route)
+    assert settings.pop('avoid_uu') == '1'
     settings.pop('paused_devices')
     settings.pop('main2_ip')
     settings.pop('legacy2_ip')
@@ -1088,6 +1089,44 @@ def check_favorite_nodes(browser, theme):
     expect(dialog.get_by_label('节点备注')).to_have_value('晚上常用')
     dialog.get_by_role('button', name='取消收藏').click()
     expect(page.get_by_text('当前测速目标暂无收藏节点。')).to_be_visible()
+    page.close()
+
+
+def check_uu_settings(browser, theme):
+    page = browser.new_page()
+    requests = []
+    state = dict(initial, uu_state='active', uu_devices=initial['client'] + ',192.168.1.159',
+                 uu_avoided=initial['client'])
+    serve_luci(page, theme, state, requests, [])
+    page.goto(base_url + '/settings')
+    settings = page.locator('#cbi-xboxdownload-settings')
+    settings.get_by_role('link', name='加速器避让').click()
+    uu = settings.locator('#cbi-xboxdownload-uu')
+    expect(uu.get_by_role('heading', name='UU 加速器')).to_be_visible()
+    expect(uu.get_by_text('运行状态', exact=True)).to_be_visible()
+    expect(uu.get_by_text('加速中', exact=True)).to_be_visible()
+    devices = uu.get_by_role('textbox', name=re.compile('^加速设备 '))
+    expect(devices).to_have_count(2)
+    for index, value in enumerate(['192.168.1.156 · 已避让', '192.168.1.159 · 未选中']):
+        field = devices.nth(index)
+        expect(field).to_be_visible()
+        expect(field).to_be_enabled()
+        expect(field).not_to_be_editable()
+        expect(field).to_have_value(re.compile(re.escape(value)))
+    flag = uu.get_by_role('checkbox')
+    expect(flag).to_be_checked()
+    flag.uncheck()
+    state.update(uu_avoided='')
+    apply(page)
+    expect(devices.first).to_have_value(re.compile(r'192\.168\.1\.156 · 自动避让已关闭'))
+    assert json.loads(requests[-1]['extra']) == {'avoid_uu': '0'}
+    state.update(uu_state='idle', uu_devices='')
+    flag.check()
+    apply(page)
+    expect(uu.get_by_text('待机中', exact=True)).to_be_visible()
+    expect(devices).to_have_count(1)
+    expect(devices).to_have_value('无')
+    assert json.loads(requests[-1]['extra']) == {'avoid_uu': '1'}
     page.close()
 
 
@@ -1444,6 +1483,7 @@ with sync_playwright() as playwright:
     print('PASS: backup matches MACs across LAN subnets and reconfirms a changed address before loading the draft')
     check_device_pause(browser, bootstrap)
     print('PASS: LuCI pauses and resumes individual devices through the draft, including when all are paused')
+    check_uu_settings(browser, bootstrap)
     check_rule_settings(browser, bootstrap)
     check_manual_favorites(browser, bootstrap)
     check_running_count(browser, bootstrap)

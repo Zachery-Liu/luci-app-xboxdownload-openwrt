@@ -33,12 +33,12 @@ const exportDiagnosticLog = rpc.declare({
 	object: 'xboxdownload_openwrt', method: 'export_diagnostic_log', params: ['scope'], reject: true
 });
 const extraKeys = ['upstream', 'probe_domain', 'main2_ip', 'legacy2_ip', 'global_ip', 'app_ip', 'ps_ip', 'ns_ip', 'ea_ip', 'battle_ip',
-	'mode', 'deployment', 'alias_start', 'filter_aaaa', 'dns_port', 'http_port', 'http_backend', 'nginx_path', 'log_mode', 'log_path', 'ipv6_devices', 'device_routes', 'paused_devices'];
+	'mode', 'deployment', 'alias_start', 'filter_aaaa', 'dns_port', 'http_port', 'http_backend', 'nginx_path', 'log_mode', 'log_path', 'ipv6_devices', 'device_routes', 'paused_devices', 'avoid_uu'];
 const pendingKey = 'xboxdownload-openwrt.pending-settings';
 const serviceLogLimitKey = 'xboxdownload-openwrt.service-log-limit';
 const viewPath = 'admin/services/xboxdownload_openwrt';
 const deploymentLabels = { gateway: '主路由', shared: '旁路由（精简模式）', aliases: '旁路由（完整模式）' };
-const settingDefaults = { deployment: 'gateway', mode: 'redirect', filter_aaaa: '0', dns_port: '25353', http_port: '18080', http_backend: 'auto', log_mode: 'http', log_path: '0' };
+const settingDefaults = { avoid_uu: '1', deployment: 'gateway', mode: 'redirect', filter_aaaa: '0', dns_port: '25353', http_port: '18080', http_backend: 'auto', log_mode: 'http', log_path: '0' };
 const modeLabels = { redirect: '跳转加速（DNS + HTTP 302）', dns: '节点加速（仅 DNS）' };
 const dnsPauseNotices = {
 	unavailable: '上游 DNS 探测失败，已撤下加速接管。设备使用系统 DNS，探测恢复后自动继续。',
@@ -276,6 +276,7 @@ return view.extend({
 		settings.tab('dns', 'DNS 设置');
 		settings.tab('ports', '端口与后端');
 		settings.tab('proxy', '兼容模式');
+		settings.tab('accelerator', '加速器避让');
 		settings.tab('rules', '规则更新');
 		const refreshRules = rulePanel.render(settings, L.hasViewPermission() !== false);
 		settings.tab('config', '配置备份');
@@ -298,6 +299,13 @@ return view.extend({
 			options[key] = value;
 			return value;
 		}
+		const uu = settingsSection('uu', 'UU 加速器', { avoid_uu: initial.avoid_uu ?? settingDefaults.avoid_uu });
+		uu.option(form.DummyValue, '_uu_status', '运行状态').default = '—';
+		const uuDevices = E('div');
+		uu.option(form.DummyValue, '_uu_devices', '加速设备').renderWidget = () => uuDevices;
+		option(uu, form.Flag, 'avoid_uu', '自动避让',
+			'加速期间暂停接管该设备，结束后自动恢复。手动暂停的设备保持不变。').default = settingDefaults.avoid_uu;
+		settings.taboption('accelerator', form.DummyValue, '_uu').render = () => renderSettings(uu);
 		const mode = option(settings, form.ListValue, 'mode', '服务模式', null, 'routes');
 		mode.default = 'redirect';
 		for (const [key, label] of Object.entries(modeLabels)) mode.value(key, label);
@@ -372,6 +380,7 @@ return view.extend({
 		for (const limit of serviceLogLimits) logLimit.value(String(limit), limit + ' 条');
 		const [settingsForm, forwardLogForm, pluginLogForm] = await Promise.all(
 			[settings, forwardSettings, pluginSettings].map(renderSettings));
+		const uuStatus = settingsForm.querySelector('[data-name="_uu_status"] output');
 		logSettings.taboption('log-settings', form.DummyValue, '_log_settings').render = () =>
 			E('div', { class: 'xb-log-settings' }, [forwardLogForm, pluginLogForm]);
 		const logForm = await renderSettings(logSettings);
@@ -594,6 +603,29 @@ return view.extend({
 				ui.addNotification(title, [E('p', {}, [message]), ...(action ? [action] : [])], 'warning')));
 		}
 
+		function updateAccelerator(data) {
+			const selected = normalizeClients(data.client || '').split(',');
+			const pausedDevices = normalizeClients(data.paused_devices || '').split(',');
+			const avoided = (data.uu_avoided || '').split(',').filter(Boolean);
+			uuStatus.textContent = ({ active: '加速中', idle: '待机中', stopped: '未运行' })[data.uu_state] || '检测失败';
+			const uuIPs = (data.uu_devices || '').split(',').filter(Boolean);
+			const rows = [...new Set([...uuIPs, ...avoided])].map(ip => {
+				const name = devices.discoveredName(ip);
+				const reason = avoided.includes(ip) ? '已避让' : pausedDevices.includes(ip) ? '已手动暂停' :
+					!selected.includes(ip) ? '未选中' : data.avoid_uu === '0' ? '自动避让已关闭' :
+					data.running ? '等待避让' : '下载助手未运行';
+				return (name ? name + ' · ' : '') + ip + ' · ' + reason;
+			});
+			if (!rows.length) rows.push(data.uu_state === 'unknown' ? '—' : '无');
+			rows.forEach((row, i) => {
+				const field = uuDevices.children[i] || uuDevices.appendChild(new ui.Textfield('', { readonly: true }).render());
+				const input = field.querySelector('input');
+				input.setAttribute('aria-label', '加速设备 ' + (i + 1));
+				if (input.value !== row) input.value = row;
+			});
+			while (uuDevices.children.length > rows.length) uuDevices.lastElementChild.remove();
+		}
+
 		function update(data) {
 			// Partial status replies omit inactive logs. An explicit empty string clears the view.
 			data.log ??= state.log;
@@ -627,6 +659,9 @@ return view.extend({
 				...(data.mode !== 'dns' && data.deployment && data.deployment !== 'gateway' ? [deploymentLabels[data.deployment]] : []), ...(routes.length ? routes : ['下载节点自动解析'])]);
 			const selected = normalizeClients(data.client || '').split(',').filter(Boolean);
 			const pausedDevices = normalizeClients(data.paused_devices || '').split(',');
+			const avoided = (data.uu_avoided || '').split(',').filter(Boolean);
+			updateAccelerator(data);
+			pausedDevices.push(...avoided);
 			const runningDevices = data.enabled && data.running ? selected.filter(ip => !pausedDevices.includes(ip)).length : 0;
 			const counters = data.stats || {};
 			const number = value => value == null ? '—' : value.toLocaleString();
@@ -661,7 +696,8 @@ return view.extend({
 			overviewEmpty.hidden = selected.length > 0;
 			overviewDevices.hidden = !selected.length;
 			showReadonlyValues(overviewDevices, selected.map(({ ip, device, paused }) =>
-				(device ? device.name + ' · ' + ip : ip) + (paused ? ' · 暂停' : '')));
+				(device ? device.name + ' · ' + ip : ip) + (paused ? ' · 暂停' :
+					(state.uu_avoided || '').split(',').includes(ip) ? ' · 已避让 UU' : '')));
 			const changes = devices.addressChanges().map(({ name, ip, nextIP }) => [name + ' · ' + ip + ' → ', nextIP]);
 			const text = changes.map(([prefix, ip]) => prefix + ip).join('\n');
 			if (addressChanges.textContent === text) return;
@@ -873,6 +909,7 @@ return view.extend({
 		title.append(' ', E('small', {}, '(OpenWrt)'));
 		devices.element.addEventListener('xbox-devices-changed', function() {
 			updateDeviceOverview();
+			updateAccelerator(state);
 			updateRuntimePorts();
 			updateControls();
 		});
@@ -888,12 +925,15 @@ return view.extend({
 		};
 		proxyPane?.addEventListener('cbi-tab-active', refreshProxy);
 		settingsForm.addEventListener('cbi-tab-active', refreshProxy);
+		const acceleratorPane = settingsForm.querySelector('[data-tab-title][data-tab="accelerator"]');
+		acceleratorPane?.addEventListener('cbi-tab-active', refreshVisibleDevices);
 		const portsPane = settingsForm.querySelector('[data-tab-title][data-tab="ports"]');
 		function refreshVisibleDevices() {
 			if (updating || document.hidden) return;
 			const showingDevices = !service.hidden && devices.selected().length;
 			const showingPorts = !settingsForm.hidden && portsPane?.dataset.tabActive === 'true';
-			if (showingDevices || showingPorts) return devices.refresh();
+			const showingAccelerator = !settingsForm.hidden && acceleratorPane?.dataset.tabActive === 'true';
+			if (showingDevices || showingPorts || showingAccelerator) return devices.refresh();
 		}
 		service.addEventListener('cbi-tab-active', refreshVisibleDevices);
 		settingsForm.addEventListener('cbi-tab-active', refreshVisibleDevices);

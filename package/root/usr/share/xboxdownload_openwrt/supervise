@@ -9,6 +9,8 @@ nginx_binary=${12:-}
 deployment=${13:-gateway}
 lan_dev=${14:-}
 active_clients=${15:-}
+avoid_uu=${16:-0}
+uu_profiles=${17:-}
 token=$1
 lan_ip=$2
 mode=$3
@@ -115,7 +117,13 @@ guard_listeners() (
 		-f "$DATA/dns-stats.awk" < "$lease.dns-log" 7>&- &
 	stats_pid=$!
 	exec 6>"$lease.dns-log"
-	(while sleep 2 6>&-; do printf '\n' >&6 || break; done) 7>&- &
+	# Reuse the stats timer so slow upstream checks cannot delay UU recovery.
+	(while sleep 2 6>&-; do
+		printf '\n' >&6 || break
+		if [ "$avoid_uu" = 1 ] && [ -s "$RUNDIR/ready" ]; then
+			refresh_uu 6>&-
+		fi
+	done) 7>&- &
 	stats_timer=$!
 	watch USR1 "default DNS on port $DNS_PORT" /usr/sbin/dnsmasq -k --log-queries=extra --log-facility=- \
 		-C "$RUNDIR/dnsmasq.conf" 2>&6 6>&- 7>&- &
@@ -435,9 +443,56 @@ bind_aliases() {
 	done < "$RUNDIR/owned-ips"
 }
 
+# Only our two sets change during a UU session. Keep the listener guards,
+# aliases, counters and other clients' connections intact.
+write_uu_sets() {
+	local ips=$1 row mac macs=''
+	printf '%s\n' 'flush set ip xboxdownload_openwrt uu_bypass'
+	if [ -n "$ips" ]; then
+		printf 'add element ip xboxdownload_openwrt uu_bypass { %s }\n' "$ips"
+	fi
+	case ",$uu_profiles," in
+		*/dns,*|*/block,*) ;;
+		*) return 0 ;;
+	esac
+	for row in $(printf '%s' "$uu_profiles" | tr ',' ' '); do
+		case ",$ips," in
+			*",${row%%/*},"*)
+				mac=${row#*/}
+				mac=${mac%/*}
+				[ -z "$mac" ] || macs="${macs:+$macs,}$mac" ;;
+		esac
+	done
+	printf '%s\n' 'flush set inet xboxdownload_openwrt_ipv6 uu_bypass6'
+	if [ -n "$macs" ]; then
+		printf 'add element inet xboxdownload_openwrt_ipv6 uu_bypass6 { %s }\n' "$macs"
+	fi
+}
+
+publish_uu_state() {
+	local remaining=$active_clients
+	if [ -n "$1" ]; then remaining=$(clients_without "$active_clients" "$1"); fi
+	refresh_mihomo "$remaining"
+	printf '%s\n' "$1" > "$RUNDIR/uu-avoided.new" && mv -f "$RUNDIR/uu-avoided.new" "$RUNDIR/uu-avoided"
+}
+
+update_uu_sets() {
+	current_instance && [ -s "$RUNDIR/ready" ] || return 1
+	write_uu_sets "$1" | nft -f - || return 1
+	publish_uu_state "$1"
+}
+
+refresh_uu() {
+	local next old=''
+	next=$(uu_devices "$active_clients") || return 0
+	read -r old < "$RUNDIR/uu-avoided" 2>/dev/null || old=''
+	[ "$old" = "$next" ] || with_service_lock update_uu_sets "$next"
+}
+
 apply_active_rules() {
 	{
 		cat "$RUNDIR/rules.nft" || return 1
+		if [ "$avoid_uu" = 1 ]; then write_uu_sets "$1"; fi
 		if [ "$mode" = redirect ] && [ "$deployment" != shared ] && [ -s "$HTTPS_ORIGINS" ]; then
 			write_https_elements "$HTTPS_ORIGINS"
 		fi
@@ -489,6 +544,7 @@ refresh_https_origins() {
 
 # Replace both tables in one transaction. Keep the listener access restrictions while bypassed.
 set_interception() {
+	local avoided=''
 	current_instance || return 1
 	if [ "$1" = bypass ]; then
 		refresh_mihomo
@@ -498,9 +554,12 @@ set_interception() {
 			printf '%s\n' 'Could not reserve LAN addresses' > "$RUNDIR/error"
 			return 1
 		fi
-		apply_active_rules && write_upstream_state "$2" &&
+		if [ "$avoid_uu" = 1 ]; then
+			avoided=$(uu_devices "$active_clients") || avoided=''
+		fi
+		apply_active_rules "$avoided" && write_upstream_state "$2" &&
+			publish_uu_state "$avoided" &&
 			rm -f "$RUNDIR/error" && printf '%s\n' "$token" > "$RUNDIR/ready" || return 1
-		refresh_mihomo "$active_clients"
 		: > "$lease.ready" || :
 	fi
 }
