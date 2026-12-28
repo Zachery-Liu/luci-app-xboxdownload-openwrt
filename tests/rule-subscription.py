@@ -20,12 +20,18 @@ with TemporaryDirectory() as tmp:
     run(['openssl', 'genrsa', '-out', root/'key', '2048'], stderr=subprocess.DEVNULL)
     run(['openssl', 'rsa', '-in', root/'key', '-pubout', '-out',
          data/'release-keys/xboxdownload-openwrt-release.pem'], stderr=subprocess.DEVNULL)
-    for name in ('rules.awk', 'samples', 'samples-v1', 'srv', 'domains', 'cdn-hosts', 'blocked'):
+    for name in ('rules.awk', 'samples', 'samples-v1', 'srv', 'domains', 'cdn-hosts', 'blocked', 'accelerators'):
         (data/name).write_bytes((source/name).read_bytes())
     subscription = (source/'subscription.sh').read_text()
-    script = (source/'common.sh').read_text()+'\n'+subscription[subscription.index('active=0 previous=0 high=0'):]
+    def sandbox(text):
+        return (text.replace('/etc/xboxdownload_openwrt', str(root/'history'))
+                    .replace('/usr/share/xboxdownload_openwrt', str(data))
+                    .replace('/var/run/xboxdownload_openwrt', str(root/'run'))
+                    .replace('/var/lock/', tmp+'/'))
+
+    common = sandbox((source/'common.sh').read_text())
+    script = common+'\n'+sandbox(subscription[subscription.index('active=0 previous=0 high=0'):])
     script = script.replace('/etc/crontabs', str(root/'crontabs')).replace('/etc/init.d/cron', 'true')
-    script = script.replace('/etc/xboxdownload_openwrt', str(root/'history')).replace('/usr/share/xboxdownload_openwrt', str(data)).replace('/var/run/xboxdownload_openwrt',str(root/'run')).replace('/var/lock/',tmp+'/')
     script, main = script.split('mkdir -p "$RUNDIR" && chmod', 1)
     script += '''
 flock() { :; }
@@ -40,6 +46,27 @@ case "$1" in status|migrate) ;; *) transaction "$1"; exit $? ;; esac
 ''' + 'mkdir -p "$RUNDIR" && chmod' + main
     (root/'test.sh').write_text(script)
     payload = (root/'payload').read_text()
+    run([sys.executable, '-I', 'rules/generate.py', tmp, 'v3'])
+    current = (root/'payload').read_text()
+    profile = (data/'accelerators').read_text()
+    assert current == payload + 'A ' + profile
+    assert not any(line.startswith('A ') for line in (legacy + payload).splitlines())
+
+    def detect(tables, clients=''):
+        result = subprocess.check_output(['sh', root/'detect.sh', tables, clients], text=True)
+        return result.split(' ', 1)
+
+    (root/'detect.sh').write_text(common + '''
+nft() { echo "$fixture"; }
+pidof() { echo "$1" > "$RUNDIR/process"; }
+fixture=$1
+uu_running || exit 1
+printf '%s ' "$(cat "$RUNDIR/process")"
+uu_devices "$2"
+''')
+    _, process, prefix, suffixes = profile.split()
+    table = f'table ip {prefix}192.0.2.2{suffixes.split(",")[0]}'
+    assert detect(table) == [process, '192.0.2.2']
     ns_sample = 'ctest-dl.p01.lp1.ctest.srv.nintendo.net/100m'
     srv_queries = ('assets-srvs.xboxlive.com', 'assets-srvs-net.trafficmanager.net',
                    'assets-srvs-apac.delivery.microsoft.com', 'assets-srvs-na.delivery.microsoft.com')
@@ -74,10 +101,7 @@ probe
 static_sample main2 halo
 static_sample legacy2
 '''
-    runtime = runtime.replace('/etc/xboxdownload_openwrt', str(root/'history'))
-    runtime = runtime.replace('/usr/share/xboxdownload_openwrt', str(data))
-    runtime = runtime.replace('/var/run/xboxdownload_openwrt', str(root/'run'))
-    (root/'runtime.sh').write_text(runtime)
+    (root/'runtime.sh').write_text(sandbox(runtime))
 
     def settings(mode='redirect', ip=''):
         result = subprocess.run(['sh', root/'runtime.sh', mode, ip], text=True, capture_output=True, check=True)
@@ -94,6 +118,7 @@ static_sample legacy2
 
     sign(100, legacy.replace('S ns /30m', 'S ns /old-file'), 'v1')
     check('sync',0,100)
+    assert detect(table) == [process, '192.0.2.2']
     dns, request = settings()
     assert 'srv-host=assets-srvs-net.trafficmanager.net,assets1.xboxlive.cn,80,0,0' in dns
     assert 'http://ctest-dl-lp1.cdn.nintendo.net/old-file' in request
@@ -191,4 +216,46 @@ static_sample legacy2
     check('builtin',0,0)
     assert settings() == (dns, request)
     assert report()['version_label'] == ''
-    print('PASS: signed v1/v2 updates, DNS, SRV, sample addresses, rejection, restart failure and rollback')
+    check('rollback',0,101)
+    assert detect(table) == [process, '192.0.2.2']
+    for invalid in ('', 'A ' + profile + 'A ' + profile,
+                    'A unknown example GAME_ACCOUNT_ _route\n',
+                    'A uu -x GAME_ACCOUNT_ _route\n',
+                    'A uu plugin;id GAME_ACCOUNT_ _route\n',
+                    'A uu plugin .* _route\n',
+                    'A uu plugin GAME_ACCOUNT_ _route,_route\n',
+                    'A uu plugin GAME_ACCOUNT_ _route,.*\n'):
+        sign(103, payload + invalid, 'v3')
+        check('sync',5,101)
+    sign(103, current, 'v2')
+    check('sync',5,101)
+    sign(103, current, 'v3')
+    check('sync',0,103)
+    assert (store/'v103/accelerators').read_text() == profile
+    check('sync',0,103)
+    # Same download policy, new accelerator process and table names.
+    updated = payload + 'A uu testplugin GAME_ACCOUNT_ _route,_dns\n'
+    sign(104, updated, 'v3')
+    (root/'rules.txt').write_text((root/'rules.txt').read_text().replace('testplugin', 'tampered'))
+    check('sync',5,103)
+    sign(104, updated, 'v3')
+    (root/'run/fail').touch()
+    check('sync',6,103)
+    assert detect(table) == [process, '192.0.2.2']
+    check('sync',0,104)
+    tables = '''table ip GAME_ACCOUNT_192.0.2.20_route
+table ip GAME_ACCOUNT_192.0.2.2_dns
+table ip6 GAME_ACCOUNT_192.0.2.2_route
+table ip GAME_ACCOUNT_192.0.2.3_route_extra
+table ip GAME_ACCOUNT_192.0.2.999_dns
+table ip GAME_ACCOUNT_192.0.2.04_dns
+table ip OTHER_GAME_ACCOUNT_192.0.2.5_dns'''
+    assert detect(tables) == ['testplugin', '192.0.2.20,192.0.2.2']
+    assert detect(tables, '192.0.2.2') == ['testplugin', '192.0.2.2']
+    assert detect(tables, '192.0.2.3') == ['testplugin', '']
+    assert settings() == (dns, request)
+    check('rollback',0,103)
+    assert detect(table) == [process, '192.0.2.2']
+    check('builtin',0,0)
+    assert detect(table) == [process, '192.0.2.2']
+    print('PASS: signed v1/v2/v3 updates, DNS, SRV, samples, accelerator detection, rejection and rollback')

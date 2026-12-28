@@ -8,12 +8,24 @@ function host(h,    a,n,i) {
 }
 function fail() { bad=1; exit 1 }
 NR==1 {
-    if (NF!=2 || $1 !~ /^xbox-rules-v[12]$/ || $2 !~ /^[1-9][0-9]*$/ || length($2)>10) fail()
-    v2=($1=="xbox-rules-v2")
+    if (NF!=2 || $1 !~ /^xbox-rules-v[123]$/ || $2 !~ /^[1-9][0-9]*$/ || length($2)>10) fail()
+    v2=($1!="xbox-rules-v1")
+    v3=($1=="xbox-rules-v3")
     print $2 > (out "/version")
     next
 }
-length($0)>2048 || NR>200 || NF!=($1=="V" ? 4 : 3) { fail() }
+length($0)>2048 || NR>200 || NF!=($1=="V" ? 4 : ($1=="A" ? 5 : 3)) { fail() }
+v3 && $1=="A" {
+    # Only literal names. No shell fragments, nft commands or remote regular expressions.
+    if ($2!="uu" || accelerator[$2]++ || length($3)>15 || $3 !~ /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/ ||
+        length($4)<4 || length($4)>48 || $4 !~ /^[a-zA-Z][a-zA-Z0-9_]*_$/) fail()
+    n=split($5,a,",")
+    if (n<1 || n>8) fail()
+    for (i=1;i<=n;i++)
+        if (length(a[i])>32 || a[i] !~ /^_[a-zA-Z0-9_]+$/ || suffix[a[i]]++) fail()
+    print $2,$3,$4,$5 > (out "/accelerators")
+    next
+}
 $1=="R" {
     if (!host($2) || !host($3) || from[$2]++ || ++nr>254) fail()
     if ($2=="assets1.xboxlive.com" && $3!="assets1.xboxlive.cn") fail()
@@ -76,7 +88,7 @@ $1=="S" {
 }
 { fail() }
 END {
-    if (bad || nc!=9 || ns!=(v2 ? 15 : 10) || !from["assets1.xboxlive.com"] || !direct["assets1.xboxlive.cn"]) exit 1
+    if (bad || (v3 && !accelerator["uu"]) || nc!=9 || ns!=(v2 ? 15 : 10) || !from["assets1.xboxlive.com"] || !direct["assets1.xboxlive.cn"]) exit 1
     for(h in target) if (!cdn[h] || from[h]) exit 1
     if (v2) {
         if (nv!=4) exit 1

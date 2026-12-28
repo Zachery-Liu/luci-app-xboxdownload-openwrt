@@ -11,6 +11,7 @@ on:
       - '!package/root/usr/share/xboxdownload_openwrt/samples'
       - '!package/root/usr/share/xboxdownload_openwrt/srv'
       - '!package/root/usr/share/xboxdownload_openwrt/blocked'
+      - '!package/root/usr/share/xboxdownload_openwrt/accelerators'
       - 'install.sh'
       - 'docs/assets/logo.svg'
       - '.github/workflows/build-apk.yml'

@@ -11,6 +11,7 @@ on:
       - 'package/root/usr/share/xboxdownload_openwrt/samples*'
       - 'package/root/usr/share/xboxdownload_openwrt/srv'
       - 'package/root/usr/share/xboxdownload_openwrt/blocked'
+      - 'package/root/usr/share/xboxdownload_openwrt/accelerators'
       - 'package/root/usr/share/xboxdownload_openwrt/rules.awk'
 
 permissions:
@@ -28,10 +29,10 @@ jobs:
     environment: release
     strategy:
       fail-fast: false
-      # Both channels use second-resolution versions in the same client history.
+      # All channels use second-resolution versions in the same client history.
       max-parallel: 1
       matrix:
-        schema: [v1, v2]
+        schema: [v1, v2, v3]
     env:
       SCHEMA: ${{ matrix.schema }}
     permissions:

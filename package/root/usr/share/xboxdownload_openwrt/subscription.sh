@@ -6,7 +6,7 @@
 active=0 previous=0 high=0
 store=$UPDATE_HISTORY/rules
 init=/etc/init.d/xboxdownload_openwrt
-channel=https://raw.githubusercontent.com/Zachery-Liu/luci-app-xboxdownload-openwrt/rules-v2
+channel=https://raw.githubusercontent.com/Zachery-Liu/luci-app-xboxdownload-openwrt/rules-v3
 crontab=/etc/crontabs/root
 job="/bin/sh $DATA/subscription.sh daily # xboxdownload-rules"
 line="0 4 * * * $job"
@@ -67,7 +67,7 @@ activate() {
 
 same_payload() {
 	local name a b
-	for name in rules.txt rules.sig domains cdn-hosts samples direct version srv blocked; do
+	for name in rules.txt rules.sig domains cdn-hosts samples direct version srv blocked accelerators; do
 		if [ ! -e "$work/$name" ] && [ ! -e "$1/$name" ]; then continue; fi
 		a=$(sha256sum "$work/$name") && b=$(sha256sum "$1/$name") || return 1
 		[ "${a%% *}" = "${b%% *}" ] || return 1

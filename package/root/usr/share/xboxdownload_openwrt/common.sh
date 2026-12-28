@@ -212,8 +212,10 @@ normalize_clients() {
 	printf '%s' "$chosen"
 }
 
+# Older signed generations have no accelerator records. Keep their built-in profile.
 load_uu_profile() {
-	local file="$DATA/accelerators" id
+	local file="$RULE_DATA/accelerators" id
+	[ -f "$file" ] || file="$DATA/accelerators"
 	while read -r id uu_process uu_prefix uu_suffixes; do
 		[ "$id" != uu ] || return 0
 	done < "$file"
