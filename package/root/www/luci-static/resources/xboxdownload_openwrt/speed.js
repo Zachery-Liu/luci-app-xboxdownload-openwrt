@@ -97,6 +97,10 @@ function addNode(nodes, ip, location) {
 	return true;
 }
 
+function nodeFamily(ip) {
+	return ip.includes(':') ? 6 : 4;
+}
+
 function loadFavorites() {
 	const favorites = new Map();
 	try {
@@ -106,8 +110,12 @@ function loadFavorites() {
 			const [group, family, ...extra] = typeof row?.scope === 'string' ? row.scope.split('/') : [];
 			if (!Object.hasOwn(targets, group) || !['4', '6'].includes(family) || extra.length ||
 			    typeof row.ip !== 'string' || !/^[0-9a-f:.]{1,39}$/i.test(row.ip) ||
-			    (family === '6') !== row.ip.includes(':') || typeof row.note !== 'string') continue;
-			favorites.set(row.scope + '/' + row.ip, { scope: row.scope, ip: row.ip, note: row.note.slice(0, 80) });
+			    typeof row.note !== 'string') continue;
+			// Older versions stored the source list's family for manual entries.
+			const scope = group + '/' + nodeFamily(row.ip);
+			const key = scope + '/' + row.ip;
+			if (scope !== row.scope && favorites.has(key)) continue;
+			favorites.set(key, { scope, ip: row.ip, note: row.note.slice(0, 80) });
 		}
 	} catch (error) { /* Use an empty list. */ }
 	return favorites;
@@ -236,8 +244,8 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			return sources[source.value][1] || activeSettings.target;
 		}
 
-		function favoriteScope() {
-			return activeTarget() + '/' + sources[source.value][2];
+		function favoriteScope(ip) {
+			return activeTarget() + '/' + (ip ? nodeFamily(ip) : sources[source.value][2]);
 		}
 
 		function current() {
@@ -262,7 +270,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 
 		function editFavorite(ip) {
 			if (loading || testing) return;
-			const scope = favoriteScope();
+			const scope = favoriteScope(ip);
 			const key = scope + '/' + ip;
 			const favorite = favorites.get(key);
 			const note = E('input', { type: 'text', maxlength: 80, class: 'cbi-input-text', 'aria-label': '节点备注' });
@@ -316,10 +324,9 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			const isAkamai = akamaiSources.has(source.value);
 			const regionName = region.value;
 			const carrierPattern = carriers[carrier.value];
-			const scope = favoriteScope();
 			const rows = Array.from(current().nodes.values()).filter(function(row) {
 				if (!row.ip) return true;
-				const note = favorites.get(scope + '/' + row.ip)?.note || '';
+				const note = favorites.get(favoriteScope(row.ip) + '/' + row.ip)?.note || '';
 				if (!(row.ip + ' ' + row.location + ' ' + note).toLowerCase().includes(filter)) return false;
 				if (favoritesOnly.checked) return true;
 				if (!isAkamai) return !carrierPattern || carrierPattern.test(row.location);
@@ -461,7 +468,6 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 			const { rows, matches, pages } = pageRows();
 			const selection = selectedNode(activeTarget());
 			const busy = testing || loading;
-			const scope = favoriteScope();
 			const headings = [
 				['选择'], ['节点', 'ip', 'location'], ['下载速度', 'speed'], ['TTL', 'ttl'],
 				['ICMP 延迟', 'icmpMs'], ['TCP 建连', 'tcpMs'], ['结果'], ['操作']
@@ -498,7 +504,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 				const use = button('');
 				updateNodeButton(use, actionIp, selection, '选用', busy);
 				use.addEventListener('click', function() { useNode(actionIp); });
-				const saved = favorites.get(scope + '/' + row.ip);
+				const saved = favorites.get(favoriteScope(row.ip) + '/' + row.ip);
 				const favorite = button(saved ? '已收藏' : '收藏');
 				favorite.setAttribute('aria-label', (saved ? '编辑收藏 ' : '收藏节点 ') + row.ip);
 				favorite.disabled = busy;
@@ -604,7 +610,7 @@ render: async function(validateAddresses, selectNode, selectedNode, configuratio
 						let result;
 						const maxBytes = budget ? Math.min(sampleBytes, budget - downloaded) : undefined;
 						try {
-							result = await probe(group, ip, seconds, megabytes, sources[source.value][2], testFile, Number(pingOnly), maxBytes);
+							result = await probe(group, ip, seconds, megabytes, ip ? nodeFamily(ip) : sources[source.value][2], testFile, Number(pingOnly), maxBytes);
 						} catch (error) {
 							result = { error: 'request' };
 						}

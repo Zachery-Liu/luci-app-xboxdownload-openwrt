@@ -1086,6 +1086,44 @@ def check_favorite_nodes(browser, theme):
     page.close()
 
 
+def check_manual_favorites(browser, theme):
+    page = browser.new_page()
+    state = initial.copy()
+    serve_luci(page, theme, state, [], [])
+    page.goto(base_url + '/speed')
+    source = page.get_by_label('在线 IP 来源')
+    only = page.get_by_label('仅显示收藏节点')
+    dialog = page.get_by_role('dialog', name='收藏节点')
+    for origin, family, ip in [('akamai', 'akamai6', '2606:4700:4700::1111'),
+                               ('akamai6', 'akamai', '93.184.216.22')]:
+        source.select_option(origin)
+        page.locator('summary').filter(has_text='手动添加 IP').click()
+        page.get_by_label('手动添加 IP', exact=True).fill(ip)
+        page.get_by_role('button', name='添加 IP', exact=True).click()
+        page.get_by_role('button', name='收藏节点 ' + ip).click()
+        dialog.get_by_label('节点备注').fill('手动 ' + ip)
+        dialog.get_by_role('button', name='保存收藏').click()
+        expect(page.get_by_role('button', name='编辑收藏 ' + ip)).to_be_visible()
+        page.reload()
+        only.check()
+        source.select_option(origin)
+        expect(page.get_by_role('button', name='编辑收藏 ' + ip)).to_have_count(0)
+        source.select_option(family)
+        expect(page.get_by_text('手动 ' + ip, exact=True)).to_be_visible()
+        page.get_by_role('button', name='编辑收藏 ' + ip).click()
+        expect(dialog.get_by_label('节点备注')).to_have_value('手动 ' + ip)
+        dialog.get_by_role('button', name='取消收藏').click()
+        page.reload()
+    page.evaluate('''localStorage.setItem('xboxdownload-openwrt.favorite-nodes', JSON.stringify([
+        {scope:'global/4', ip:'2606:4700:4700::1111', note:'旧收藏'}
+    ]))''')
+    page.reload()
+    only.check()
+    source.select_option('akamai6')
+    expect(page.get_by_text('旧收藏', exact=True)).to_be_visible()
+    page.close()
+
+
 def check_status_scope(browser, theme):
     page = browser.new_page()
     state = dict(initial, _status_calls=[], service_log='Plugin started',
@@ -1355,6 +1393,7 @@ with sync_playwright() as playwright:
     print('PASS: backup matches MACs across LAN subnets and reconfirms a changed address before loading the draft')
     check_device_pause(browser, bootstrap)
     print('PASS: LuCI pauses and resumes individual devices through the draft, including when all are paused')
+    check_manual_favorites(browser, bootstrap)
     check_favorite_nodes(browser, bootstrap)
     print('PASS: favorite nodes and notes persist, stay in their target group, and can be tested or removed')
     context = browser.new_context()
