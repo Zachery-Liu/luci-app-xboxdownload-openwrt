@@ -103,19 +103,26 @@ diagnostic_text() {
 }
 
 diagnostic_detail() {
+	local path="$RUNDIR/diagnostic-${2:-detail}-$1"
 	case "$1" in ''|*[!a-f0-9-]*) return 0 ;; esac
-	[ "${#1}" -eq 36 ] && [ -s "$RUNDIR/diagnostic-detail-$1" ] || return 0
-	cat "$RUNDIR/diagnostic-detail-$1"
+	[ "${#1}" -eq 36 ] && [ -s "$path" ] || return 0
+	cat "$path"
+}
+
+diagnostic_report() {
+	diagnostic_detail "$1"
+	diagnostic_detail "$1" listener
 }
 
 record_diagnostic_detail() (
-	local id=$1 temp path="$RUNDIR/diagnostic-detail-$1"
+	local id=$1 temp kind=${3:-detail} path="$RUNDIR/diagnostic-${3:-detail}-$1"
 	trap - EXIT
 	case "$id" in ''|*[!a-f0-9-]*) return 0 ;; esac
 	[ "${#id}" -eq 36 ] && [ -n "$2" ] || return 0
 	flock -x 5 || return 1
 	[ "$id" = "$(cat "$RUNDIR/diagnostic-current" 2>/dev/null)" ] || return 0
-	[ ! -s "$path" ] || return 0
+	# A respawn keeps the same startup ID. Retain the latest listener exit separately.
+	[ "$kind" = listener ] || [ ! -s "$path" ] || return 0
 	temp=$(mktemp "$RUNDIR/.diagnostic.XXXXXX") || return 1
 	trap 'rm -f "$temp"' EXIT
 	printf '%s\n' "$2" | diagnostic_text > "$temp" && mv -f "$temp" "$path"
@@ -132,9 +139,11 @@ remember_diagnostic_run() (
 	if printf '%s\n' "$id" > "$temp" && mv -f "$temp" "$RUNDIR/diagnostic-$scope"; then
 		current=$(cat "$RUNDIR/diagnostic-current" 2>/dev/null) || current=''
 		failed=$(cat "$RUNDIR/diagnostic-failed" 2>/dev/null) || failed=''
-		for file in "$RUNDIR"/diagnostic-detail-*; do
+		for file in "$RUNDIR"/diagnostic-detail-* "$RUNDIR"/diagnostic-listener-*; do
 			[ -f "$file" ] || continue
-			case "${file##*/}" in "diagnostic-detail-$current"|"diagnostic-detail-$failed") continue ;; esac
+			case "${file##*/}" in
+				"diagnostic-detail-$current"|"diagnostic-detail-$failed"|"diagnostic-listener-$current"|"diagnostic-listener-$failed") continue ;;
+			esac
 			rm -f "$file"
 		done
 		return 0

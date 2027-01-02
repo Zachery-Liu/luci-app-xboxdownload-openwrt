@@ -77,16 +77,36 @@ cleanup() {
 }
 
 watch() {
-	local signal=$1 listener=$2 child_pid status=0
-	shift 2
+	local signal=$1 component=$2 listener=$4 child_pid reader deadline='' status=0 detail
+	local fifo="$lease.$3.stderr" output="$lease.$3.error"
+	shift 4
 	trap - EXIT USR1 USR2 TERM INT
-	"$@" &
+	if ! mkfifo -m 600 "$fifo"; then
+		record_diagnostic_detail "$token" "$component ($listener): could not create diagnostic pipe" listener || :
+		kill "-$signal" "$supervisor_pid" 2>/dev/null
+		return 1
+	fi
+	# The reader must drain the last error before the watcher signals the supervisor.
+	(umask 077; export LC_ALL=C; exec awk -v component="$component" -v output="$output" \
+		-f "$DATA/listener-errors.awk") < "$fifo" >&6 6>&- &
+	reader=$!
+	"$@" 2>"$fifo" 6>&- &
 	child_pid=$!
-	trap 'kill "$child_pid" 2>/dev/null; wait "$child_pid"; exit' TERM INT
+	trap 'kill "$child_pid" "$reader" $deadline 2>/dev/null; wait "$child_pid" "$reader" $deadline 2>/dev/null; rm -f "$fifo" "$output"; exit' TERM INT
 	wait "$child_pid" || status=$?
-	current_instance || return 0
+	# A CGI or worker may still hold stderr after its parent exits.
+	(sleep 1; kill "$reader" 2>/dev/null) 6>&- &
+	deadline=$!
+	wait "$reader" 2>/dev/null || :
+	kill "$deadline" 2>/dev/null || :
+	wait "$deadline" 2>/dev/null || :
+	detail=$(cat "$output" 2>/dev/null) || detail=''
+	rm -f "$fifo" "$output"
+	current_instance && [ -e "$lease.started" ] || return 0
+	record_diagnostic_detail "$token" "$component ($listener, exit $status)
+${detail:-No listener error output}" listener || :
 	diagnostic_log "$token" event "Listener process exited (status $status): $listener"
-	[ ! -e "$lease.started" ] || kill "-$signal" "$supervisor_pid" 2>/dev/null
+	kill "-$signal" "$supervisor_pid" 2>/dev/null
 }
 
 cleanup_listeners() {
@@ -130,27 +150,27 @@ guard_listeners() (
 		fi
 	done) 7>&- &
 	stats_timer=$!
-	watch USR1 "default DNS on port $DNS_PORT" /usr/sbin/dnsmasq -k --log-queries=extra --log-facility=- \
-		-C "$RUNDIR/dnsmasq.conf" 2>&6 6>&- 7>&- &
+	: > "$lease.started"
+	watch USR1 dnsmasq "$DNS_PORT" "default DNS on port $DNS_PORT" /usr/sbin/dnsmasq -k --log-queries=extra --log-facility=- \
+		-C "$RUNDIR/dnsmasq.conf" 7>&- &
 	dns_pid=$!
 	if [ -s "$DNS_PROFILES" ]; then
 		while read -r port address _mac _policy _upstream; do
-			watch USR1 "device DNS for $address on port $port" /usr/sbin/dnsmasq -k --log-queries=extra --log-facility=- \
-				-C "$RUNDIR/dnsmasq.$port.conf" 2>&6 6>&- 7>&- &
+			watch USR1 dnsmasq "$port" "device DNS for $address on port $port" /usr/sbin/dnsmasq -k --log-queries=extra --log-facility=- \
+				-C "$RUNDIR/dnsmasq.$port.conf" 7>&- &
 			dns_pid="$dns_pid $!"
 		done < "$DNS_PROFILES"
 	fi
 	if [ "$mode" = redirect ]; then
 		if [ "$backend" = nginx ]; then
 			. "$DATA/http-backend.sh"
-			watch USR2 "nginx on port $HTTP_PORT" exec_nginx "$RUNDIR/nginx" "$nginx_binary" >&6 6>&- 7>&- &
+			watch USR2 nginx "$HTTP_PORT" "nginx on port $HTTP_PORT" exec_nginx "$RUNDIR/nginx" "$nginx_binary" >&6 7>&- &
 		else
-			watch USR2 "HTTP 302 on port $HTTP_PORT" /usr/sbin/uhttpd -f -p "$lan_ip:$HTTP_PORT" \
-				-h "$DATA/http" -D -x /cgi-bin -E /cgi-bin/redirect -T 5 -t 5 -n 4 -N 32 6>&- 7>&- &
+			watch USR2 uhttpd "$HTTP_PORT" "HTTP 302 on port $HTTP_PORT" /usr/sbin/uhttpd -f -p "$lan_ip:$HTTP_PORT" \
+				-h "$DATA/http" -D -x /cgi-bin -E /cgi-bin/redirect -T 5 -t 5 -n 4 -N 32 7>&- &
 		fi
 		http_pid=$!
 	fi
-	: > "$lease.started"
 	flock -x 9 9<"$lease"
 ) 7>"$LISTENER_LOCK"
 

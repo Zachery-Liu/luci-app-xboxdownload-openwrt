@@ -174,6 +174,19 @@ function diagnosticSummary(detail) {
 	if (detail.includes('addresses with label') && detail.includes('Input guards retained.'))
 		return '网卡上仍有插件绑定的独立地址，已保留地址隔离。';
 	const lines = detail.split('\n').filter(line => line.trim());
+	const listener = /^(dnsmasq|nginx|uhttpd) \((.+), exit (\d+)\)$/m.exec(detail);
+	if (listener) {
+		const [, component, endpoint, status] = listener;
+		const port = /port (\d+)/.exec(endpoint)?.[1];
+		const device = /device DNS for (\S+)/.exec(endpoint)?.[1];
+		const location = [device, port && `端口 ${port}`].filter(Boolean).join('，');
+		const header = `${component} 监听进程退出（${location}，退出码 ${status}）。`;
+		if (/address already in use/i.test(detail)) return header + '端口已被占用。';
+		if (/permission denied/i.test(detail)) return header + '权限不足。';
+		if (/cannot assign requested address/i.test(detail)) return header + '监听地址不可用。';
+		const cause = lines[lines.indexOf(listener[0]) + 1];
+		return header + (cause && cause !== 'No listener error output' ? cause : '进程未输出具体原因。');
+	}
 	const cause = lines.find(line => /(?:error|failed|invalid|bad option|cannot|denied|no such|timed out|emerg|nslookup:)/i.test(line));
 	if (cause) return cause.trim();
 	const expected = /^Expected A record: (.+)$/m.exec(detail);
@@ -715,10 +728,13 @@ return view.extend({
 				!data.router ? '路由器的 LAN 接口没有可用的 IPv4 地址。' :
 				paused ? dnsPauseNotices[data.upstream_state] : '';
 			if (serviceError.textContent !== notice) serviceError.textContent = notice;
-			if (serviceDetail.dataset.detail !== (data.diagnostic || '')) {
-				serviceDetail.dataset.detail = data.diagnostic || '';
+			const detail = data.diagnostic || data.listener_diagnostic || '';
+			const detailMessage = notice || portNotice || httpBackendNotice(data) || '本次启动中最近一次监听进程退出';
+			if (serviceDetail.dataset.detail !== detail || serviceDetail.dataset.message !== detailMessage) {
+				serviceDetail.dataset.detail = detail;
+				serviceDetail.dataset.message = detailMessage;
 				serviceDetail.replaceChildren();
-				if (data.diagnostic) serviceDetail.append(diagnosticButton(data, notice || portNotice || httpBackendNotice(data)));
+				if (detail) serviceDetail.append(diagnosticButton({ diagnostic: detail }, detailMessage));
 			}
 			updateRuntimeNotices(data, portNotice, httpBackendNotice(data));
 			updateRuntimePorts();

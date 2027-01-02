@@ -645,6 +645,19 @@ def check_failure_details(browser, theme):
     page.close()
 
 
+def check_listener_exit_details(browser, theme):
+    page = browser.new_page()
+    detail = 'dnsmasq (device DNS for 192.168.1.156 on port 25354, exit 2)\n' \
+             'dnsmasq: failed to create listening socket: Address already in use'
+    state = dict(initial, listener_diagnostic=detail, stats={'abnormal_restarts': 1})
+    serve_luci(page, theme, state, [], [])
+    page.goto(base_url + '/service')
+    expect(page.get_by_text('dnsmasq 监听进程退出（192.168.1.156，端口 25354，退出码 2）。端口已被占用。')).to_be_visible()
+    page.get_by_role('button', name='查看错误详情').click()
+    expect(page.locator('.xb-error-detail')).to_contain_text(detail)
+    page.close()
+
+
 def check_listener_settings(browser, theme):
     page = browser.new_page()
     state = dict(initial, running=False, error='DNS listener port 25353 is in use')
@@ -1566,6 +1579,7 @@ with sync_playwright() as playwright:
     check_backend_notice(browser, bootstrap)
     check_fib_notice(browser, bootstrap)
     check_failure_details(browser, bootstrap)
+    check_listener_exit_details(browser, bootstrap)
     print('PASS: IPv6 DNS startup and rollback errors explain FIB support and the system policy')
     check_listener_settings(browser, bootstrap)
     print('PASS: listener settings are reachable from the service error and retain a rejected draft')

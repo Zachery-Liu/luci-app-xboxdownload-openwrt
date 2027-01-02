@@ -93,7 +93,7 @@ export_diagnostic_log() {
 	[ "${#id}" -eq 36 ] || { result diagnostic_no_run; return; }
 
 	# Reserve space for the first error even when the startup marker has rotated.
-	detail=$(diagnostic_detail "$id")
+	detail=$(diagnostic_report "$id")
 	limit=$((24576 - $(printf '%s\n' "$detail" | wc -c)))
 	report=$(
 		set -o pipefail
@@ -218,7 +218,7 @@ sample_version=$rule_version
 status() {
 	local key value routes wan6_state lan_ipv6_dns= advertised_dns= ipv6_block_active=0 ipv6_dns_active=0 instance
 	local saved_router previous_router nginx_binary logs='' check_conflict='' request
-	local error diagnostic upstream_state newline='
+	local error diagnostic run_id upstream_state newline='
 '
 	# Older LuCI clients and command-line callers expect the full reply.
 	if [ ! -t 0 ]; then
@@ -317,12 +317,16 @@ status() {
 		json_add_string "$key" "$value"
 	done
 	error=$(service_error)
+	run_id=$(cat "$RUNDIR/diagnostic-current" 2>/dev/null)
 	if [ -n "$error" ] || [ "$upstream_state" = dns_unavailable ]; then
-		diagnostic=$(diagnostic_detail "$(cat "$RUNDIR/diagnostic-current" 2>/dev/null)")
+		diagnostic=$(diagnostic_report "$run_id")
 		if [ -n "$diagnostic" ]; then
 			json_add_string diagnostic "$diagnostic"
 			error=${error%%"$newline"*}
 		fi
+	elif [ "$running" = 1 ]; then
+		diagnostic=$(diagnostic_detail "$run_id" listener)
+		[ -z "$diagnostic" ] || json_add_string listener_diagnostic "$diagnostic"
 	fi
 	json_add_string error "$error"
 	case "$logs" in ''|forward) json_add_string log "$(read_logs)" ;; esac
@@ -484,7 +488,7 @@ apply_settings() {
 
 	apply_error=stop
 	diagnostic_run=$(cat "$RUNDIR/diagnostic-current" 2>/dev/null)
-	diagnostic=$(diagnostic_detail "$diagnostic_run")
+	diagnostic=$(diagnostic_report "$diagnostic_run")
 	if [ "$enabled" = 1 ] && ! all_devices_paused; then
 		if [ "$diagnostic_run" = "$previous_run" ]; then
 			diagnostic_run=''
@@ -525,7 +529,7 @@ apply_settings() {
 	rollback_error=rollback
 	detail=$(cat "$RUNDIR/diagnostic-current" 2>/dev/null)
 	if [ "$detail" != "$previous_run" ]; then
-		rollback_diagnostic=$(diagnostic_detail "$detail")
+		rollback_diagnostic=$(diagnostic_report "$detail")
 		if [ -z "$rollback_diagnostic" ] && [ -s "$RUNDIR/error" ]; then
 			rollback_diagnostic=$(diagnostic_text < "$RUNDIR/error")
 		fi
