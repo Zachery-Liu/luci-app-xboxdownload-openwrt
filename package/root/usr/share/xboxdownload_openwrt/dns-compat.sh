@@ -20,18 +20,22 @@ dns_lookup() {
 			*:*:*) ;; # IPv6 without an explicit port
 			*:*) port=${server##*:}; server=${server%:*} ;;
 		esac
-		LC_ALL=C /bin/busybox nslookup -t 1 -r 1 -q "$1" -p "$port" "$2" "$server" 2>/dev/null
+		LC_ALL=C /bin/busybox nslookup -t 1 -r 1 -q "$1" -p "$port" "$2" "$server"
 	else
-		LC_ALL=C /bin/busybox nslookup -timeout=1 -retry=1 "-type=$1" "$2" "$server" 2>/dev/null
+		LC_ALL=C /bin/busybox nslookup -timeout=1 -retry=1 "-type=$1" "$2" "$server"
 	fi
 }
 
+dns_a_records() {
+	awk '/^Name:/ { answer=1 } answer && /^Address: / { print $2 }'
+}
+
 dns_lookup_a() {
-	dns_lookup A "$1" "$2" | awk '/^Name:/ { answer=1 } answer && /^Address: / { print $2 }'
+	dns_lookup A "$1" "$2" 2>/dev/null | dns_a_records
 }
 
 dns_lookup_srv() {
-	dns_lookup SRV "$1" "$2" | awk '
+	dns_lookup SRV "$1" "$2" 2>/dev/null | awk '
 		$2 == "service" && $3 == "=" && $6 ~ /^[0-9]+$/ {
 			sub(/\.$/, "", $7)
 			if ($7 ~ /^[A-Za-z0-9.-]+$/) {

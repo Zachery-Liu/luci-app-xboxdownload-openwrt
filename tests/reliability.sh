@@ -487,7 +487,10 @@ for rules in rules.nft bypass.nft; do
 	grep -Fxq "Invalid nftables rules ($rules)" "$run/error"
 	grep -Fxq 'Error: nftables fixture rejected the rule' "$run/error"
 	grep -Fxq 'Kernel diagnostic: requested feature unavailable' "$run/error"
-	diagnostic_export failed | grep -Fq 'Kernel diagnostic: requested feature unavailable'
+	diagnostic_export failed | python3 -c '
+import json, sys
+report = json.load(sys.stdin)
+assert report["log"].count("Kernel diagnostic: requested feature unavailable") == 1, report'
 	test ! -e "$root/tmp/nft-rules-applied"
 	assert_rules_removed
 	nft list chain ip xbox_test_unrelated sentinel >/dev/null
@@ -750,7 +753,12 @@ rules.nft:48:19-38: Error: Could not process rule: No such file or directory
 meta nfproto ipv6 fib daddr . iif type local ct zone set 53953
                   ^^^^^^^^^^^^^^^^^^^^
 EOF
-[ "$(configure 1)" = nft_fib ]
+request_configure 1 | python3 -c '
+import json, sys
+reply = json.load(sys.stdin)
+assert reply["error"] == "nft_fib", reply
+assert "No such file or directory" in reply["diagnostic"], reply
+assert "                  ^^^^^^^^^^^^^^^^^^^^" in reply["diagnostic"], reply'
 assert_old_configuration_ready
 sed -i 's/^                  \^/                                            ^/' "$root/tmp/nft-error"
 [ "$(configure 1)" = start ]

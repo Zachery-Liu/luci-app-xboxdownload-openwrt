@@ -144,7 +144,8 @@ def configure_reply(state, call, requests):
         background = args.pop('background', 0)
         requests.append(args)
         if failure := state.pop('_configure_error', ''):
-            return {'jsonrpc': '2.0', 'id': call.get('id'), 'result': [0, {'error': failure}]}
+            reply = {'error': failure, **state.pop('_configure_detail', {})}
+            return {'jsonrpc': '2.0', 'id': call.get('id'), 'result': [0, reply]}
         extra = json.loads(args['extra'])
         if 'paused_devices_base' in extra:
             before = set(extra.pop('paused_devices_base').split(',')) - {''}
@@ -615,6 +616,32 @@ def check_fib_notice(browser, theme):
     expect(notice).not_to_contain_text('已恢复原设置')
     page.get_by_role('button', name='重试启动').click()
     expect(page.get_by_text('已恢复原设置。IPv6 DNS 接管规则校验失败。', exact=False)).to_be_visible()
+    page.close()
+
+
+def check_failure_details(browser, theme):
+    page = browser.new_page(viewport={'width': 390, 'height': 850})
+    raw = "BusyBox nslookup (standard, 192.168.1.1:25353, exit 1)\nnslookup: invalid number 'imeout=1'"
+    state = dict(initial, running=False, error='Could not start or verify DNS on port 25353',
+                 diagnostic=raw, _configure_error='start',
+                 _configure_detail={'diagnostic': 'dnsmasq --test\n%s\n    ^' % ('bad option <img src=x>' + 'x' * 1500)})
+    serve_luci(page, theme, state, [], [])
+    page.goto(base_url + '/service')
+    expect(page.get_by_text('无法把 imeout=1 转换为数字', exact=False)).to_be_visible()
+    page.get_by_role('button', name='查看错误详情').click()
+    expect(page.locator('.xb-error-detail')).to_contain_text(raw)
+    page.locator('.modal').get_by_role('button', name='关闭', exact=True).click()
+    page.get_by_role('button', name='重试启动').click()
+    notification = page.locator('.alert-message').filter(has_text='已恢复原设置')
+    expect(notification).to_contain_text('bad option')
+    notification.get_by_role('button', name='查看错误详情').click()
+    output = page.locator('.xb-error-detail')
+    expect(output).to_contain_text('bad option <img src=x>')
+    assert output.text_content().endswith('x' * 1500 + '\n    ^')
+    assert not output.locator('img').count()
+    with page.expect_download() as download:
+        page.get_by_role('button', name='导出详情').click()
+    assert download.value.path().read_text(encoding='utf-8') == output.text_content() + '\n'
     page.close()
 
 
@@ -1538,6 +1565,7 @@ with sync_playwright() as playwright:
     print('PASS: NAT diagnostics distinguish shared IPv4 and LAN egress, and show selected-device mappings')
     check_backend_notice(browser, bootstrap)
     check_fib_notice(browser, bootstrap)
+    check_failure_details(browser, bootstrap)
     print('PASS: IPv6 DNS startup and rollback errors explain FIB support and the system policy')
     check_listener_settings(browser, bootstrap)
     print('PASS: listener settings are reachable from the service error and retain a rejected draft')

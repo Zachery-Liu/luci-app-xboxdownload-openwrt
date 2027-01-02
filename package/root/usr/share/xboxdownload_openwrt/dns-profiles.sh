@@ -44,6 +44,7 @@ check_dns_profile() {
 		profile_error="local $dns_probe_stage probe failed"
 		return 1
 	fi
+	dns_probe_detail=''
 	case "$preferred" in
 		inherit|system)
 			profile_error='IPv4 ordinary-domain forwarding probe failed'
@@ -66,6 +67,7 @@ probe_dns_profiles() {
 		(
 			check_dns_profile "$port" "$address" "$policy" "$preferred" >/dev/null && exit 0
 			printf 'Device DNS for %s on port %s: %s\n' "$address" "$port" "$profile_error"
+			[ -z "${dns_probe_detail:-}" ] || printf '%s\n' "$dns_probe_detail"
 			exit 1
 		) &
 		workers="$workers $!"
@@ -82,7 +84,8 @@ check_dns_profiles() {
 		last_profile_errors=
 		return 0
 	fi
-	errors=$(printf '%s\n' "$errors" | LC_ALL=C sort)
+	record_diagnostic_detail "$token" "$errors" || :
+	errors=$(printf '%s\n' "$errors" | awk '/^Device DNS for /' | LC_ALL=C sort)
 	if [ "$errors" != "$last_profile_errors" ]; then
 		while IFS= read -r message; do
 			diagnostic_log "$token" event "$message"

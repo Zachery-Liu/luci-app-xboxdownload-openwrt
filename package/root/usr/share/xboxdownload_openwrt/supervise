@@ -155,6 +155,7 @@ guard_listeners() (
 ) 7>"$LISTENER_LOCK"
 
 local_dns_ready() {
+	dns_probe_detail=''
 	dns_probe_stage='listener startup'
 	[ -e "$lease.started" ] || return 1
 	probe_dns_listeners "$lan_ip" "$DNS_PORT" "$local_dns6"
@@ -162,6 +163,8 @@ local_dns_ready() {
 
 log_default_dns_failure() {
 	diagnostic_log "$token" event "Default DNS check failed on port $DNS_PORT ($dns_probe_stage)"
+	[ -z "$dns_probe_detail" ] || record_diagnostic_detail "$token" "$dns_probe_stage
+$dns_probe_detail" || :
 }
 
 forwarding_through_plugin() {
@@ -332,7 +335,7 @@ apply_active_rules() {
 		if [ "$mode" = redirect ] && [ "$deployment" != shared ] && [ -s "$HTTPS_ORIGINS" ]; then
 			write_https_elements "$HTTPS_ORIGINS"
 		fi
-	} | nft -f -
+	} | apply_nft_batch 'activate interception'
 }
 
 replace_https_origins() {
@@ -397,6 +400,8 @@ set_interception() {
 		apply_active_rules "$avoided" && write_upstream_state "$2" &&
 			publish_uu_state "$avoided" &&
 			rm -f "$RUNDIR/error" && printf '%s\n' "$token" > "$RUNDIR/ready" || return 1
+		# A recovered listener must not report an earlier failure on its next pause.
+		rm -f "$RUNDIR/diagnostic-detail-$token"
 		: > "$lease.ready" || :
 	fi
 }

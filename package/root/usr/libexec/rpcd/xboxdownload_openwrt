@@ -15,6 +15,14 @@ result() {
 	json_dump
 }
 
+apply_result() {
+	json_init
+	json_add_string error "$1"
+	[ -z "$2" ] || json_add_string diagnostic "$2"
+	[ -z "${3:-}" ] || json_add_string rollback_diagnostic "$3"
+	json_dump
+}
+
 log_ipv6_clients() {
 	local macs
 	[ -n "$lan_dev" ] || return 0
@@ -75,7 +83,7 @@ read_service_log() {
 }
 
 export_diagnostic_log() {
-	local scope type id report incomplete=0 newline='
+	local scope type id report detail limit incomplete=0 newline='
 '
 	json_get_type type scope && [ "$type" = string ] || { result invalid; return; }
 	json_get_var scope scope
@@ -84,10 +92,12 @@ export_diagnostic_log() {
 	case "$id" in ''|*[!a-f0-9-]*) result diagnostic_no_run; return ;; esac
 	[ "${#id}" -eq 36 ] || { result diagnostic_no_run; return; }
 
-	# Keep the most recent 24 KiB of this attempt so the JSON reply stays bounded.
+	# Reserve space for the first error even when the startup marker has rotated.
+	detail=$(diagnostic_detail "$id")
+	limit=$((24576 - $(printf '%s\n' "$detail" | wc -c)))
 	report=$(
 		set -o pipefail
-		logread -e 'xboxdownload_openwrt: ' 2>/dev/null | LC_ALL=C awk -v id="$id" '
+		logread -e 'xboxdownload_openwrt: ' 2>/dev/null | LC_ALL=C awk -v id="$id" -v limit="$limit" '
 			BEGIN { tag = "xboxdownload_openwrt: "; marker = tag "run=" id " event="; first = 1 }
 			{
 				pos = index($0, tag)
@@ -99,7 +109,7 @@ export_diagnostic_log() {
 				line = substr($0, 1, pos - 1) tag substr(detail, separator + 1)
 				lines[++last] = line
 				bytes += length(line) + 1
-				while (bytes > 24576) {
+				while (bytes > limit) {
 					bytes -= length(lines[first]) + 1
 					delete lines[first++]
 				}
@@ -109,14 +119,18 @@ export_diagnostic_log() {
 				print (started && first == 1 ? "complete" : "partial")
 				for (i = first; i <= last; i++) print lines[i]
 			}'
-	) || { result logging; return; }
-	[ -n "$report" ] || { result diagnostic_expired; return; }
+	) || { [ -n "$detail" ] || { result logging; return; }; report=''; }
+	[ -n "$report" ] || [ -n "$detail" ] || { result diagnostic_expired; return; }
 	[ "${report%%"$newline"*}" = complete ] || incomplete=1
+	report=${report#*"$newline"}
+	if [ -n "$detail" ]; then
+		report="${report:+$report$newline}$detail"
+	fi
 	json_init
 	json_add_string error ''
 	json_add_string run "$id"
 	json_add_boolean incomplete "$incomplete"
-	json_add_string log "${report#*"$newline"}"
+	json_add_string log "$report"
 	json_dump
 }
 
@@ -204,6 +218,8 @@ sample_version=$rule_version
 status() {
 	local key value routes wan6_state lan_ipv6_dns= advertised_dns= ipv6_block_active=0 ipv6_dns_active=0 instance
 	local saved_router previous_router nginx_binary logs='' check_conflict='' request
+	local error diagnostic upstream_state newline='
+'
 	# Older LuCI clients and command-line callers expect the full reply.
 	if [ ! -t 0 ]; then
 		request=$(cat)
@@ -277,7 +293,8 @@ status() {
 	json_add_boolean ipv6_dns_active "$ipv6_dns_active"
 	json_add_string lan_ipv6_dns "$lan_ipv6_dns"
 	json_add_string lan_advertised_dns "$advertised_dns"
-	json_add_string upstream_state "$(cat "$UPSTREAM_STATE" 2>/dev/null)"
+	upstream_state=$(cat "$UPSTREAM_STATE" 2>/dev/null)
+	json_add_string upstream_state "$upstream_state"
 	json_add_string router "$lan_ip"
 	json_add_string sample_version "$sample_version"
 	json_add_object sample_hosts
@@ -299,7 +316,15 @@ status() {
 		eval "value=\${$key}"
 		json_add_string "$key" "$value"
 	done
-	json_add_string error "$(service_error)"
+	error=$(service_error)
+	if [ -n "$error" ] || [ "$upstream_state" = dns_unavailable ]; then
+		diagnostic=$(diagnostic_detail "$(cat "$RUNDIR/diagnostic-current" 2>/dev/null)")
+		if [ -n "$diagnostic" ]; then
+			json_add_string diagnostic "$diagnostic"
+			error=${error%%"$newline"*}
+		fi
+	fi
+	json_add_string error "$error"
 	case "$logs" in ''|forward) json_add_string log "$(read_logs)" ;; esac
 	case "$logs" in ''|service) json_add_string service_log "$(read_service_log)" ;; esac
 	add_runtime_stats "$service" "$instance"
@@ -420,6 +445,7 @@ set_device_paused() {
 
 apply_settings() {
 	local validation previous previous_enabled=$1 apply_error rollback_error detail
+	local diagnostic='' rollback_diagnostic=''
 	local backend nginx_binary previous_run diagnostic_run=''
 	lan_ip=
 	lan_network || { [ "$enabled" != 1 ] || { result lan; return; }; }
@@ -457,10 +483,18 @@ apply_settings() {
 	fi
 
 	apply_error=stop
+	diagnostic_run=$(cat "$RUNDIR/diagnostic-current" 2>/dev/null)
+	diagnostic=$(diagnostic_detail "$diagnostic_run")
 	if [ "$enabled" = 1 ] && ! all_devices_paused; then
-		diagnostic_run=$(cat "$RUNDIR/diagnostic-current" 2>/dev/null)
-		[ "$diagnostic_run" != "$previous_run" ] || diagnostic_run=
+		if [ "$diagnostic_run" = "$previous_run" ]; then
+			diagnostic_run=''
+			diagnostic=''
+		fi
 		detail=$(service_error)
+		# The rollback starts a new instance and replaces the live error file.
+		if [ -z "$diagnostic" ] && [ -s "$RUNDIR/error" ]; then
+			diagnostic=$(diagnostic_text < "$RUNDIR/error")
+		fi
 		if [ -n "$diagnostic_run" ] && [ -z "$detail" ]; then
 			log_failed_start "$diagnostic_run" 'Service did not become ready while applying the configuration'
 		fi
@@ -480,14 +514,22 @@ apply_settings() {
 			*) apply_error=start ;;
 		esac
 	fi
+	previous_run=$(cat "$RUNDIR/diagnostic-current" 2>/dev/null)
 	if printf '%s\n' "$previous" | uci -q import xboxdownload_openwrt &&
 		uci -q commit xboxdownload_openwrt && apply_service_state "$previous_enabled"; then
 		[ -z "$diagnostic_run" ] || diagnostic_log "$diagnostic_run" event 'Previous configuration restored after the failed apply'
-		result "$apply_error"
+		apply_result "$apply_error" "$diagnostic"
 		return
 	fi
 
 	rollback_error=rollback
+	detail=$(cat "$RUNDIR/diagnostic-current" 2>/dev/null)
+	if [ "$detail" != "$previous_run" ]; then
+		rollback_diagnostic=$(diagnostic_detail "$detail")
+		if [ -z "$rollback_diagnostic" ] && [ -s "$RUNDIR/error" ]; then
+			rollback_diagnostic=$(diagnostic_text < "$RUNDIR/error")
+		fi
+	fi
 	detail='Could not restore previous settings or service'
 	if ! apply_service_state 0; then
 		rollback_error=rollback_rules
@@ -495,7 +537,7 @@ apply_settings() {
 	fi
 	mkdir -p "$RUNDIR" && printf '%s\n' "$detail" > "$RUNDIR/error"
 	diagnostic_log "$diagnostic_run" event "$detail"
-	result "$rollback_error"
+	apply_result "$rollback_error" "$diagnostic" "$rollback_diagnostic"
 }
 
 mihomo_settings() {

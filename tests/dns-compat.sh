@@ -17,6 +17,9 @@ mock_nslookup() {
 			fi
 			return 1 ;;
 		*'missing.test.'*) return 1 ;;
+		*'failed.test '*)
+			echo "nslookup: invalid number 'imeout=1'" >&2
+			return 1 ;;
 		*'SRV '*)
 			echo 'srv.test service = 0 0 80 assets1.xboxlive.cn.' ;;
 		*)
@@ -88,6 +91,13 @@ probe_dns_listeners "$lan_ip" 25353 "$local_dns6"
 probe_dns_listeners "$lan_ip" 25353 ''
 if public_dns_answer test. "$lan_ip"; then exit 1; fi
 answer=93.184.216.20
+HEALTH_HOST=failed.test
+dns_probe_detail=''
+if dns_probe "$lan_ip:25353" "$lan_ip"; then exit 1; fi
+case "$dns_probe_detail" in
+	*"exit 1"*"invalid number 'imeout=1'"*) ;;
+	*) exit 1 ;;
+esac
 # Read by forwarding_ready in dns-health.sh.
 # shellcheck disable=SC2034
 probe_domain=custom.test

@@ -157,6 +157,63 @@ function notify(message, style = 'error') {
 	ui.addNotification(null, E('p', {}, [message]), style);
 }
 
+function downloadText(filename, text) {
+	const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+	const link = E('a', { href: url, download: filename, hidden: true });
+	document.body.append(link);
+	link.click();
+	link.remove();
+	setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function diagnosticSummary(detail) {
+	if (detail.includes("invalid number 'imeout=1'"))
+		return 'BusyBox 将 -timeout=1 解析成了短参数 -t，无法把 imeout=1 转换为数字。';
+	if (detail.includes('owned-aliases or owned-ips is missing or empty'))
+		return '旁路由地址归属记录或地址清单缺失，已保留地址隔离。';
+	if (detail.includes('addresses with label') && detail.includes('Input guards retained.'))
+		return '网卡上仍有插件绑定的独立地址，已保留地址隔离。';
+	const lines = detail.split('\n').filter(line => line.trim());
+	const cause = lines.find(line => /(?:error|failed|invalid|bad option|cannot|denied|no such|timed out|emerg|nslookup:)/i.test(line));
+	if (cause) return cause.trim();
+	const expected = /^Expected A record: (.+)$/m.exec(detail);
+	const actual = /^Received A records: (.+)$/m.exec(detail);
+	if (expected && actual) {
+		if (detail.includes('No DNS response')) return 'DNS 查询没有返回任何输出。';
+		if (actual[1] === 'none') return `DNS 未返回 A 记录，预期地址为 ${expected[1]}。`;
+		return `DNS 返回了 ${actual[1]}，预期地址为 ${expected[1]}。`;
+	}
+	return (lines[0] || '').trim();
+}
+
+function diagnosticButton(reply, message) {
+	const detail = reply.diagnostic || reply.rollback_diagnostic;
+	const button = E('button', { type: 'button', class: 'cbi-button' }, ['查看错误详情']);
+	button.addEventListener('click', () => {
+		const text = [message, reply.diagnostic, reply.rollback_diagnostic &&
+			'恢复原设置时的错误\n' + reply.rollback_diagnostic].filter(Boolean).join('\n\n');
+		const output = E('pre', { class: 'xb-error-detail' });
+		output.textContent = text;
+		const copy = E('button', { type: 'button', class: 'cbi-button' }, ['复制详情']);
+		copy.addEventListener('click', async () => {
+			try {
+				await navigator.clipboard.writeText(text);
+				copy.textContent = '已复制';
+			} catch (error) {
+				const selection = window.getSelection();
+				selection.selectAllChildren(output);
+				copy.textContent = '已选中，请手动复制';
+			}
+		});
+		const save = E('button', { type: 'button', class: 'cbi-button' }, ['导出详情']);
+		save.addEventListener('click', () => downloadText('xboxdownload-error.txt', text + '\n'));
+		const close = E('button', { type: 'button', class: 'cbi-button' }, ['关闭']);
+		close.addEventListener('click', () => ui.hideModal());
+		ui.showModal('错误详情', [output, E('div', { class: 'xb-row' }, [copy, save, close])]);
+	});
+	return E('div', {}, [E('p', {}, [diagnosticSummary(detail)]), button]);
+}
+
 function showReadonlyValues(container, values) {
 	for (const [index, value] of values.entries()) {
 		const row = container.children[index] || container.appendChild(E('div', { class: 'xb-overview-value' }));
@@ -425,12 +482,7 @@ return view.extend({
 				if (result?.error !== '' || !result.run || !result.log) throw new Error('Invalid diagnostic log');
 				const header = ['Xbox 下载助手诊断日志', '导出范围　' + diagnosticScopes[scope], '启动编号　' + result.run];
 				if (result.incomplete) header.push('这次启动的日志可能不完整。起始记录可能已被覆盖，或已达到导出大小上限。');
-				const url = URL.createObjectURL(new Blob([header.join('\n'), '\n\n', result.log, '\n'], { type: 'text/plain;charset=utf-8' }));
-				const link = E('a', { href: url, download: `xboxdownload-diagnostics-${result.run}.txt`, hidden: true });
-				document.body.append(link);
-				link.click();
-				link.remove();
-				setTimeout(() => URL.revokeObjectURL(url), 1000);
+				downloadText(`xboxdownload-diagnostics-${result.run}.txt`, header.join('\n') + '\n\n' + result.log + '\n');
 			} catch (error) {
 				notify('无法导出诊断日志，请稍后重试。');
 			} finally {
@@ -454,6 +506,7 @@ return view.extend({
 			() => getStatus('forward', 0).then(data => data.log));
 		const status = E('strong', { class: 'xb-state', role: 'status' });
 		const serviceError = E('p', { class: 'xb-error', role: 'status' });
+		const serviceDetail = E('div');
 		const viewServiceLog = E('a', { href: L.url(...viewPath.split('/'), 'logs') }, ['查看插件日志']);
 		const statLabels = {
 			dns_queries: 'DNS 查询次数', http_redirects: 'HTTP 302 跳转次数', uptime: '本次服务运行时长',
@@ -662,6 +715,11 @@ return view.extend({
 				!data.router ? '路由器的 LAN 接口没有可用的 IPv4 地址。' :
 				paused ? dnsPauseNotices[data.upstream_state] : '';
 			if (serviceError.textContent !== notice) serviceError.textContent = notice;
+			if (serviceDetail.dataset.detail !== (data.diagnostic || '')) {
+				serviceDetail.dataset.detail = data.diagnostic || '';
+				serviceDetail.replaceChildren();
+				if (data.diagnostic) serviceDetail.append(diagnosticButton(data, notice || portNotice || httpBackendNotice(data)));
+			}
 			updateRuntimeNotices(data, portNotice, httpBackendNotice(data));
 			updateRuntimePorts();
 			const routes = Object.entries(nodeLabels).filter(([key]) => data[key]).map(([key, label]) => `${label}　${data[key]}`);
@@ -748,7 +806,12 @@ return view.extend({
 				if (typeof response?.error !== 'string') throw new Error('Invalid configuration reply');
 				if (response.error !== '') {
 					const portNotice = listenerError(response.error);
-					notify(portNotice ? portNotice + '已恢复原设置。' : errors[response.error] || '参数无效或服务暂时不可用。');
+					const message = portNotice ? portNotice + '已恢复原设置。' : errors[response.error] || '参数无效或服务暂时不可用。';
+					if (response.diagnostic || response.rollback_diagnostic) {
+						ui.addNotification(null, E('div', {}, [E('p', {}, [message]), diagnosticButton(response, message)]), 'error');
+					} else {
+						notify(message);
+					}
 					if (['deployment', 'alias_start', 'alias_busy'].includes(response.error)) openSettings('routes');
 					if (portNotice || ['dns_port', 'http_port', 'listener_ports', 'http_backend', 'nginx_path', 'missing_auto',
 						'missing_uhttpd', 'missing_nginx', 'nginx_config', 'nginx HTTP rewrite module unavailable',
@@ -899,7 +962,7 @@ return view.extend({
 			return { saved: state[key] || '', draft: (widgets[key].getValue() || '').trim(), running: state.running };
 		}, () => updating);
 		const toolbar = E('section', { class: 'cbi-section xb-row xb-service-head', 'aria-label': '服务状态' }, [
-			E('div', {}, [status, serviceError]),
+			E('div', {}, [status, serviceError, serviceDetail]),
 			E('div', { class: 'xb-row' }, [goDevices, primary, stop])
 		]);
 		const serviceOverview = E('div', { class: 'xb-service-overview' }, [statsForm, overviewForm]);

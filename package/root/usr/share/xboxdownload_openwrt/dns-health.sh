@@ -1,12 +1,24 @@
 # Listener and forwarding checks. The supervisor provides read_tcp_response.
 dns_probe() {
-	dns_lookup_a "$HEALTH_HOST" "$1" | awk -v ip="$2" '$1 == ip { found=1 } END { exit !found }'
+	local reply answers rc=0
+	dns_probe_detail=''
+	reply=$(dns_lookup A "$HEALTH_HOST" "$1" 2>&1) || rc=$?
+	answers=$(printf '%s\n' "$reply" | dns_a_records)
+	if printf '%s\n' "$answers" | grep -Fxq "$2"; then return 0; fi
+	# Set by detect_nslookup in dns-compat.sh.
+	# shellcheck disable=SC2154
+	dns_probe_detail="BusyBox nslookup ($nslookup_style, $1, exit $rc)
+Expected A record: $2
+Received A records: ${answers:-none}
+${reply:-No DNS response}"
+	return 1
 }
 
 # The supervisor and device workers report the first failed transport.
 # shellcheck disable=SC2034
 probe_dns_listeners() {
 	local lan_ip=$1 port=$2 server6=$3 address6=${3%\]:*}
+	dns_probe_detail=''
 	dns_probe_stage='IPv4 UDP'
 	dns_probe "$lan_ip:$port" "$lan_ip" || return 1
 	if [ -n "$server6" ]; then
@@ -14,9 +26,11 @@ probe_dns_listeners() {
 		dns_probe "$server6" "$lan_ip" || return 1
 	fi
 	dns_probe_stage='IPv4 TCP'
+	dns_probe_detail="DNS TCP $lan_ip:$port, expected A record: $lan_ip"
 	dns_tcp_probe "$lan_ip" "$port" "$lan_ip" || return 1
 	[ -n "$server6" ] || return 0
 	dns_probe_stage='IPv6 TCP'
+	dns_probe_detail="DNS TCP $server6, expected A record: $lan_ip"
 	dns_tcp_probe "${address6#\[}" "$port" "$lan_ip"
 }
 

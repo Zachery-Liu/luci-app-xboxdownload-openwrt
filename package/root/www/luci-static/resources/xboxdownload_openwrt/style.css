@@ -478,6 +478,12 @@
 	margin-block-start: .75rem;
 }
 
+.modal .xb-error-detail {
+	max-height: 55vh;
+	overflow: auto;
+	white-space: pre;
+}
+
 .xb-dns-modal pre[hidden] {
 	display: none;
 }
