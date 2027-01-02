@@ -383,7 +383,7 @@ set_interception() {
 	local avoided=''
 	current_instance || return 1
 	if [ "$1" = bypass ]; then
-		nft -f "$RUNDIR/bypass.nft" && rm -f "$RUNDIR/ready" || return 1
+		disable_interception && rm -f "$RUNDIR/ready" || return 1
 		refresh_mihomo
 		release_aliases && write_upstream_state "$2"
 	else
