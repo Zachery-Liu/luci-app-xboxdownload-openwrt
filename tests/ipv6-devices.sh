@@ -562,7 +562,8 @@ chroot "$root" /usr/share/xboxdownload_openwrt/supervise dual-stack-test 192.0.2
 	'192.0.2.2/02:00:00:00:00:56/dns,192.0.2.4/02:00:00:00:00:54/dns,192.0.2.5/02:00:00:00:00:53/block,192.0.2.3//system' &
 supervisor=$!
 children="$children $supervisor"
-for attempt in 1 2 3 4 5 6 7 8 9 10; do
+# Startup now checks both TCP listeners as well as the device profiles.
+for attempt in $(seq 1 30); do
 	[ ! -s "$root/tmp/run/xboxdownload_openwrt/ready" ] || break
 	kill -0 "$supervisor" 2>/dev/null || break
 	sleep 0.5
@@ -914,7 +915,7 @@ dns_before=$(cat "$run/stat-dns")
 chroot "$root" /usr/share/xboxdownload_openwrt/supervise dual-stack-test 192.0.2.1 redirect '' '[fe80::1%br-xbtest]:25353' '' 1 off &
 supervisor=$!
 children="$children $supervisor"
-for attempt in $(seq 1 25); do
+for attempt in $(seq 1 60); do
 	[ ! -s "$run/ready" ] || break
 	sleep 0.2
 done

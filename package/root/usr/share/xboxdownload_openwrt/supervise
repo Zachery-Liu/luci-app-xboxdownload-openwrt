@@ -149,20 +149,18 @@ guard_listeners() (
 	flock -x 9 9<"$lease"
 ) 7>"$LISTENER_LOCK"
 
-dns_probe() {
-	/bin/busybox nslookup -timeout=1 -retry=1 -type=A "$HEALTH_HOST" "$1" 2>/dev/null |
-		awk -v ip="$lan_ip" '/^Name:/ { answer=1 }
-			answer && /^Address: / && $2 == ip { found=1 }
-			END { exit !found }'
-}
-
-dns_ready() {
+local_dns_ready() {
+	local address6=${local_dns6%\]:*}
 	dns_probe_stage='listener startup'
 	[ -e "$lease.started" ] || return 1
 	dns_probe_stage='IPv4 UDP'
 	dns_probe "$lan_ip:$DNS_PORT" || return 1
 	dns_probe_stage='IPv6 UDP'
-	[ -z "$local_dns6" ] || dns_probe "$local_dns6"
+	[ -z "$local_dns6" ] || dns_probe "$local_dns6" || return 1
+	dns_probe_stage='IPv4 TCP'
+	dns_tcp_probe "$lan_ip" || return 1
+	dns_probe_stage='IPv6 TCP'
+	[ -z "$local_dns6" ] || dns_tcp_probe "${address6#\[}"
 }
 
 log_default_dns_failure() {
@@ -197,19 +195,9 @@ dns_tcp_probe() {
 			}'
 }
 
-local_dns_ready() {
-	local address6=${local_dns6%\]:*}
-	dns_ready || return 1
-	dns_probe_stage='IPv4 TCP'
-	dns_tcp_probe "$lan_ip" || return 1
-	dns_probe_stage='IPv6 TCP'
-	[ -z "$local_dns6" ] || dns_tcp_probe "${address6#\[}"
-}
-
 public_dns_answer() {
 	local address
-	/bin/busybox nslookup -timeout=1 -retry=1 -type=A "$1" "$2" 2>/dev/null |
-		awk '/^Name:/ { answer=1 } answer && /^Address: / { print $2 }' |
+	dns_lookup_a "$1" "$2" |
 		{
 			while read -r address; do
 				public_ipv4 "$address" && exit 0
@@ -547,8 +535,9 @@ set_interception() {
 	local avoided=''
 	current_instance || return 1
 	if [ "$1" = bypass ]; then
+		nft -f "$RUNDIR/bypass.nft" && rm -f "$RUNDIR/ready" || return 1
 		refresh_mihomo
-		release_aliases && nft -f "$RUNDIR/bypass.nft" && rm -f "$RUNDIR/ready" && write_upstream_state "$2"
+		release_aliases && write_upstream_state "$2"
 	else
 		if [ "$mode:$deployment" = redirect:aliases ] && ! bind_aliases; then
 			printf '%s\n' 'Could not reserve LAN addresses' > "$RUNDIR/error"
@@ -766,10 +755,14 @@ flock -x 9 && with_service_lock prepare_supervisor || exit 1
 ) &
 guard_pid=$!
 
+detect_nslookup
+# Set by detect_nslookup in common.sh.
+# shellcheck disable=SC2154
+diagnostic_log "$token" event "BusyBox nslookup options: $nslookup_style"
 for attempt in 1 2 3; do
 	[ -z "$listener_error" ] || exit 1
 	failure="Could not start or verify DNS on port $DNS_PORT"
-	if dns_ready; then
+	if local_dns_ready; then
 		failure=$HTTP_HEALTH_ERROR
 		http_ready && break
 	fi

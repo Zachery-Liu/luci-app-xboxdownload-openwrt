@@ -195,11 +195,11 @@ service_error() {
 # A v1 generation contains paths only. Keep the original hosts even when
 # a later built-in sample moves to a different CDN.
 sample_table="$RULE_DATA/samples"
-sample_version=0
-if [ "$RULE_DATA" != "$DATA" ]; then
-	read -r schema sample_version < "$RULE_DATA/rules.txt" || exit 1
-	[ "$schema" != xbox-rules-v1 ] || sample_table="$DATA/samples-v1"
-fi
+# Set by select_rule_data in common.sh.
+# shellcheck disable=SC2154
+sample_version=$rule_version
+# shellcheck disable=SC2154
+[ "$rule_schema" != xbox-rules-v1 ] || sample_table="$DATA/samples-v1"
 
 status() {
 	local key value routes wan6_state lan_ipv6_dns= advertised_dns= ipv6_block_active=0 ipv6_dns_active=0 instance

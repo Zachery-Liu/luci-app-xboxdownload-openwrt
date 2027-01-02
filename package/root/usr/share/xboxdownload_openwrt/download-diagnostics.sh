@@ -1,14 +1,6 @@
 # Sourced by rpcd. Probe the primary Xbox IPv4 download path from the router.
-download_lookup() {
-	LC_ALL=C /bin/busybox nslookup -timeout=1 -retry=1 "-type=$1" "$2." "$3" 2>/dev/null
-}
-
-download_dns_a() {
-	download_lookup A "$1" "$2" | awk '/^Name:/ { answer=1 } answer && /^Address: / { print $2 }'
-}
-
 download_dns_srv() {
-	download_lookup SRV "$1" "$2" | awk '
+	dns_lookup SRV "$1." "$2" | awk '
 		$2 == "service" && $3 == "=" && $6 ~ /^[0-9]+$/ {
 			sub(/\.$/, "", $7)
 			if ($7 ~ /^[A-Za-z0-9.-]+$/) {
@@ -67,7 +59,7 @@ download_avoided() {
 }
 
 download_diagnostics() (
-	local active sample_version=$1 type address instance clients lan_ip port resolver route alias
+	local sample_version=$1 type address instance clients lan_ip port resolver route alias
 	# lan_network populates the LAN context used by the address helpers.
 	# shellcheck disable=SC2034
 	local lan_dev lan_subnets
@@ -118,7 +110,8 @@ download_diagnostics() (
 		cdn_host=$source_host
 	fi
 
-	dns_ip=$(download_dns_a "$source_host" "$resolver" | while read -r answer; do
+	detect_nslookup
+	dns_ip=$(dns_lookup_a "$source_host." "$resolver" | while read -r answer; do
 		if ipv4 "$answer"; then printf '%s\n' "$answer"; break; fi
 	done)
 	if [ "$mode" = redirect ] || [ -n "$global_ip" ]; then
@@ -169,7 +162,9 @@ download_diagnostics() (
 		esac
 	fi
 	download_avoided "$address" && { result avoided; return; }
-	service_ready "$instance" && rule_selection && [ "$active" = "$sample_version" ] || { result interrupted; return; }
+	# select_rule_data sets the effective version in common.sh.
+	# shellcheck disable=SC2154
+	service_ready "$instance" && select_rule_data && [ "$rule_version" = "$sample_version" ] || { result interrupted; return; }
 
 	json_init
 	json_add_string mode "$path_mode"

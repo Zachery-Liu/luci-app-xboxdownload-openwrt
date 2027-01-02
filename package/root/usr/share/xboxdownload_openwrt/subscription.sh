@@ -106,7 +106,7 @@ transaction() (
 		builtin) activate 0 "$high" ;;
 		rollback)
 			if [ "$previous" != 0 ]; then
-				verify_rule "$store/v$previous" || exit 5
+				rule_generation "$previous" && verify_rule "$store/v$previous" || exit 5
 			fi
 			activate "$previous" "$high" ;;
 		*) exit 1 ;;
@@ -114,15 +114,19 @@ transaction() (
 ) 8>"$UPGRADE_LOCK" 6>"$CONFIG_LOCK"
 
 report() {
-	local now hour clock day auto=0 code=0 busy=0 version_label='' last='' next='' stamp minute=00
-	rule_selection
+	local now hour clock day auto=0 code=0 busy=0 damaged=0 version_label='' last='' next='' stamp minute=00
+	select_rule_data
 	if grep -Fqx "$line" "$crontab" 2>/dev/null; then
 		auto=1
 	elif grep -Fqx "$legacy" "$crontab" 2>/dev/null; then
 		auto=1
 		minute=17
 	fi
-	if [ "$active" != 0 ]; then
+	# select_rule_data sets the effective version in common.sh.
+	# shellcheck disable=SC2154
+	if [ "$active" != "$rule_version" ]; then
+		damaged=1
+	elif [ "$active" != 0 ]; then
 		version_label=$(rule_version_label "$active")
 	fi
 	if [ -r "$store/updated-at" ]; then
@@ -144,7 +148,8 @@ EOF
 	if [ -f "$RUNDIR/subscription-result" ]; then read -r code < "$RUNDIR/subscription-result"; fi
 	(flock -n -x 7) 7>"$RUNDIR/subscription.lock" || busy=1
 	case "$code" in ''|*[!0-9]*) code=1 ;; esac
-	printf '{"version":"%s","previous":"%s","auto":%s,"busy":%s,"code":%s,"version_label":"%s","last_update":"%s","next_check":"%s"}\n' "$active" "$previous" "$auto" "$busy" "$code" "$version_label" "$last" "$next"
+	[ "${1:-}" != rejected ] || code=10
+	printf '{"version":"%s","previous":"%s","auto":%s,"busy":%s,"code":%s,"damaged":%s,"version_label":"%s","last_update":"%s","next_check":"%s"}\n' "$active" "$previous" "$auto" "$busy" "$code" "$damaged" "$version_label" "$last" "$next"
 }
 
 execute() {
@@ -169,6 +174,10 @@ case "$1" in
 		exec 7>"$RUNDIR/subscription.lock"
 		if flock -n -x 7; then
 			execute "$2" </dev/null >/dev/null 2>&1 &
+		else
+			exec 7>&-
+			report rejected
+			exit 0
 		fi
 		exec 7>&-
 		report ;;

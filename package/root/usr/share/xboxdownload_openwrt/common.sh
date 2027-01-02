@@ -47,10 +47,35 @@ rule_selection() {
 	fi
 }
 
-RULE_DATA=$DATA
-if rule_selection && [ "$active" != 0 ] && [ -s "$UPDATE_HISTORY/rules/v$active/domains" ]; then
-	RULE_DATA="$UPDATE_HISTORY/rules/v$active"
-fi
+rule_generation() {
+	local dir="$UPDATE_HISTORY/rules/v$1" header version extra
+	[ -s "$dir/domains" ] && [ -s "$dir/samples" ] && [ -s "$dir/cdn-hosts" ] || return 1
+	[ -s "$dir/rules.txt" ] && read -r header version extra 2>/dev/null < "$dir/rules.txt" || return 1
+	[ "$version" = "$1" ] && [ -z "$extra" ] || return 1
+	case "$header" in
+		xbox-rules-v1) ;;
+		xbox-rules-v2|xbox-rules-v3) [ -s "$dir/srv" ] && [ -f "$dir/blocked" ] || return 1 ;;
+		*) return 1 ;;
+	esac
+	[ "$header" != xbox-rules-v3 ] || [ -s "$dir/accelerators" ] || return 1
+	rule_schema=$header
+}
+
+# Keep the stored selection for recovery and the anti-rollback version check.
+# rule_schema and rule_version are consumed by rpcd, diagnostics and subscription.sh.
+# shellcheck disable=SC2034
+select_rule_data() {
+	RULE_DATA=$DATA
+	rule_schema=
+	rule_version=0
+	rule_selection || return 1
+	if [ "$active" != 0 ] && rule_generation "$active"; then
+		RULE_DATA="$UPDATE_HISTORY/rules/v$active"
+		rule_version=$active
+	fi
+}
+
+select_rule_data || :
 
 diagnostic_log() {
 	if [ -n "$1" ]; then
@@ -131,6 +156,41 @@ alias_pool() {
 		-v clients="$client" -f "$DATA/addresses.awk" "$RULE_DATA/domains"
 }
 
+# Omit the host so the option parser runs without sending a DNS request.
+# LEDE interprets -timeout=1 as -t with the invalid argument "imeout=1".
+detect_nslookup() {
+	local usage
+	[ -z "${nslookup_style:-}" ] || return 0
+	usage=$(LC_ALL=C /bin/busybox nslookup -timeout=1 -retry=1 -type=A 2>&1) || :
+	case "$usage" in
+		*imeout=1*) nslookup_style=lede ;;
+		*) nslookup_style=standard ;;
+	esac
+}
+
+dns_lookup() {
+	local server=$3 port=53
+	detect_nslookup
+	if [ "$nslookup_style" = lede ]; then
+		case "$server" in
+			\[*\]:*) port=${server##*:}; server=${server%\]:*}; server=${server#\[} ;;
+			*:*:*) ;; # IPv6 without an explicit port
+			*:*) port=${server##*:}; server=${server%:*} ;;
+		esac
+		LC_ALL=C /bin/busybox nslookup -t 1 -r 1 -q "$1" -p "$port" "$2" "$server" 2>/dev/null
+	else
+		LC_ALL=C /bin/busybox nslookup -timeout=1 -retry=1 "-type=$1" "$2" "$server" 2>/dev/null
+	fi
+}
+
+dns_lookup_a() {
+	dns_lookup A "$1" "$2" | awk '/^Name:/ { answer=1 } answer && /^Address: / { print $2 }'
+}
+
+dns_probe() {
+	dns_lookup_a "$HEALTH_HOST" "$1" | awk -v ip="$lan_ip" '$1 == ip { found=1 } END { exit !found }'
+}
+
 resolve_https_origins() (
 	local previous=$1 resolver=$2 fallback=${3:-} work host alias old file
 	work=$(mktemp -d "$RUNDIR/origins.XXXXXX") || exit 1
@@ -145,6 +205,7 @@ resolve_https_origins() (
 			print $1, ip, old[$1]
 		}
 	' "$previous" "$RULE_DATA/domains" > "$work/candidates" || exit 1
+	detect_nslookup
 	while read -r host alias old; do
 		(
 			origin=$(https_origin "$host" "$resolver")
@@ -162,8 +223,7 @@ resolve_https_origins() (
 )
 
 https_origin() {
-	/bin/busybox nslookup -timeout=1 -retry=1 -type=A "$1." "$2" 2>/dev/null |
-		awk '/^Name:/ { answer=1 } answer && /^Address: / { print $2 }' |
+	dns_lookup_a "$1." "$2" |
 		while read -r address; do
 			if public_ipv4 "$address"; then printf '%s\n' "$address"; break; fi
 		done
@@ -611,8 +671,12 @@ release_aliases() {
 }
 
 clear_rules() {
+	# Stop interception first, keeping the input guard until every alias is gone.
+	if [ -s "$RUNDIR/owned-aliases" ]; then
+		nft -f "$RUNDIR/bypass.nft" || return 1
+		release_aliases || return 1
+	fi
 	refresh_mihomo
-	release_aliases || return 1
 	nft -f - <<-'EOF'
 		# The add/delete pair is atomic and also works on kernels without nft destroy.
 		add table ip xboxdownload_openwrt

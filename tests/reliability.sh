@@ -118,6 +118,21 @@ echo 'PASS: a custom hostname works when the default DNS probe names are blocked
 
 launch_dns 192.0.2.9 93.184.216.20
 preferred_dns=$dns
+# A healthy UDP listener alone must not activate interception.
+nft -f - <<'EOF'
+table inet dns_start_fault {
+	chain output {
+		type filter hook output priority 0; policy accept;
+		ip daddr 192.0.2.1 tcp dport 25353 drop
+	}
+}
+EOF
+launch_supervisor bad-tcp
+if wait "$supervisor"; then exit 1; fi
+wait_value "$run/error" 'Could not start or verify DNS on port 25353'
+assert_rules_removed
+nft delete table inet dns_start_fault
+echo 'PASS: DNS startup rejects a TCP-only failure before activating interception'
 cp "$data/domains" "$lab/domains"
 sed -i 's/\(assets1.xboxlive.com \)assets1.xboxlive.cn/\1wrong.invalid/' "$data/domains"
 launch_supervisor bad-redirect

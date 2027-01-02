@@ -61,5 +61,7 @@ jobs:
         run: python3 -I tests/test-preview-rules.py
       - name: Verify signed rule updates and rollback
         run: python3 -I tests/rule-subscription.py
+      - name: Verify BusyBox DNS query compatibility
+        run: sh tests/dns-compat.sh
       - name: Verify local Mihomo provider and configuration detection
         run: python3 -I tests/mihomo.py

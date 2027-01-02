@@ -34,7 +34,7 @@ with TemporaryDirectory() as tmp:
     script = script.replace('/etc/crontabs', str(root/'crontabs')).replace('/etc/init.d/cron', 'true')
     script, main = script.split('mkdir -p "$RUNDIR" && chmod', 1)
     script += '''
-flock() { :; }
+flock() { [ ! -f "$RUNDIR/locked" ]; }
 date() {
     if [ "$1" = "+%s %H %H%M %Y-%m-%d" ]; then echo "$TEST_TIME"
     elif [ "$1" = "-d" ] && [ "$(uname)" = Darwin ]; then command date -r "${2#@}" "$3"
@@ -42,7 +42,7 @@ date() {
 }
 download_rule() { cp "$UPDATE_HISTORY/../$1" "$work/$1"; }
 restart_and_wait() { [ ! -f "$RUNDIR/fail" ] || { rm "$RUNDIR/fail"; return 1; }; }
-case "$1" in status|migrate) ;; *) transaction "$1"; exit $? ;; esac
+case "$1" in status|migrate|start) ;; *) transaction "$1"; exit $? ;; esac
 ''' + 'mkdir -p "$RUNDIR" && chmod' + main
     (root/'test.sh').write_text(script)
     payload = (root/'payload').read_text()
@@ -149,6 +149,13 @@ static_sample legacy2
     check('on',0,100)
     assert cron.read_text() == other + '0 ' + job
     assert report()['auto'] == 1
+    lock = root/'run/locked'
+    lock.touch()
+    rejected = json.loads(subprocess.check_output(['sh', root/'test.sh', 'start', 'off'],
+                                                 env=dict(os.environ, TEST_TIME='1704081599 03 0359 2024-01-01')))
+    assert rejected['busy'] == 1 and rejected['code'] == 10 and rejected['auto'] == 1
+    lock.unlink()
+    assert report()['code'] == 0 and report()['auto'] == 1
     for name in ('domains','cdn-hosts'):
         assert (store/'v100'/name).read_bytes() == (source/name).read_bytes()
     check('sync',0,100)
@@ -256,6 +263,19 @@ table ip OTHER_GAME_ACCOUNT_192.0.2.5_dns'''
     assert settings() == (dns, request)
     check('rollback',0,103)
     assert detect(table) == [process, '192.0.2.2']
+    # The RPC sample initializer and DNS writer must agree when a generation is damaged.
+    header = store/'v103/rules.txt'
+    header.unlink()
+    builtin = settings()
+    assert report()['damaged'] == 1
+    for text in ('', 'xbox-rules-v2 104\n', 'invalid 103\n'):
+        header.write_text(text)
+        assert settings() == builtin
+        assert report()['damaged'] == 1
     check('builtin',0,0)
+    assert settings() == builtin
+    assert report()['damaged'] == 0
+    assert (store/'selection').read_text().split()[2] == '104'
+    check('rollback',5,0)
     assert detect(table) == [process, '192.0.2.2']
     print('PASS: signed v1/v2/v3 updates, DNS, SRV, samples, accelerator detection, rejection and rollback')

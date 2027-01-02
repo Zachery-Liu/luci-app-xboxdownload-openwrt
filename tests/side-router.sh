@@ -164,6 +164,19 @@ for kind in [socket.SOCK_STREAM,socket.SOCK_DGRAM]:
         assert addr[0]=="192.168.10.2",addr
         assert client.recv(5)==b"reply"
 PY
+# Simulate a failed address deletion while the active rules still exist.
+chroot "$root" sh -ec '
+	. /usr/share/xboxdownload_openwrt/common.sh
+	ip() {
+		if [ "$3" = del ]; then return 1; fi
+		command ip "$@"
+	}
+	if clear_rules; then exit 1; fi
+	[ -s "$RUNDIR/owned-aliases" ]
+	nft list chain ip xboxdownload_openwrt restrict_ports | grep -q "192.168.10.220"
+	if nft list chain ip xboxdownload_openwrt select_xbox 2>/dev/null; then exit 1; fi
+'
+[ "$(remote dig +short @192.168.10.2 assets1.xboxlive.com A)" = 93.184.216.50 ]
 # An address manually reassigned to another owner must survive cleanup.
 ip addr del 192.168.10.236/32 dev lan
 ip addr add 192.168.10.236/32 dev lan label lan:other

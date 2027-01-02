@@ -106,10 +106,12 @@ def configure_reply(state, call, requests):
             state['_sync'] = args['action']
         data = {'job': 'test0001'}
     elif method in ('rules_status', 'rules_apply'):
-        if method == 'rules_apply' and args['action'] in ('on', 'off'):
+        rejected = method == 'rules_apply' and state.get('_rule_busy')
+        if method == 'rules_apply' and not rejected and args['action'] in ('on', 'off'):
             state['_auto'] = args['action'] == 'on'
         auto = state.get('_auto', False)
-        data = dict(version=state.get('_rule_version', '0'), previous='0', auto=int(auto), busy=0, code=0,
+        data = dict(version=state.get('_rule_version', '0'), previous='0', auto=int(auto),
+                    busy=int(bool(rejected)), code=10 if rejected else 0, damaged=state.get('_rule_damaged', 0),
                     version_label='v2026.12.25-192122' if state.get('_rule_version') == '1798197682' else '',
                     last_update=state.get('_last_update', ''), next_check='2026-12-28 04:00' if auto else '')
     elif method == 'update_status':
@@ -1211,6 +1213,12 @@ def check_rule_settings(browser, theme):
     expect(settings.get_by_text('v2026.12.25-192122')).to_be_visible()
     expect(settings.get_by_text('2026-12-27 09:15')).to_be_visible()
     expect(settings.get_by_text('2026-12-28 04:00')).to_be_visible()
+    state.update(_rule_busy=True, _rule_damaged=1)
+    settings.get_by_role('button', name='关闭每日订阅').click()
+    expect(settings.get_by_text('本次操作未执行')).to_be_visible()
+    expect(settings.get_by_text('内置规则', exact=True)).to_be_visible()
+    expect(settings.get_by_role('button', name='恢复内置规则')).to_be_enabled()
+    state.update(_rule_busy=False, _rule_damaged=0)
     settings.get_by_role('button', name='关闭每日订阅').click()
     expect(settings.get_by_text('已关闭', exact=True)).to_be_visible()
     page.locator('#tabmenu').get_by_role('link', name='关于', exact=True).click()

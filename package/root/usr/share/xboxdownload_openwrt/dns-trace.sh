@@ -167,10 +167,8 @@ dns_trace_worker() (
 	# These are router-side IPv4 probes. The trace above reports actual client traffic.
 	dns_trace_state probing || return
 	listener=failed
-	if /bin/busybox nslookup -timeout=1 -retry=1 -type=A "$HEALTH_HOST" "$lan_ip:$port" 2>/dev/null |
-		awk -v ip="$lan_ip" '/^Name:/ { answer=1 }
-			answer && /^Address: / && $2 == ip { found=1 }
-			END { exit !found }'; then listener=ok; fi
+	detect_nslookup
+	if dns_probe "$lan_ip:$port"; then listener=ok; fi
 	plugin_host=$(dns_trace_resolver_probe "$lan_ip:$port")
 	system_host=$(dns_trace_resolver_probe "$lan_ip:53")
 	[ "$instance" = "$(cat "$RUNDIR/ready" 2>/dev/null)" ] || { listener=''; dns_trace_state interrupted; return; }
