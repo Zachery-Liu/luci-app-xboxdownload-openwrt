@@ -1,15 +1,4 @@
 # Sourced by rpcd. Probe the primary Xbox IPv4 download path from the router.
-download_dns_srv() {
-	dns_lookup SRV "$1." "$2" | awk '
-		$2 == "service" && $3 == "=" && $6 ~ /^[0-9]+$/ {
-			sub(/\.$/, "", $7)
-			if ($7 ~ /^[A-Za-z0-9.-]+$/) {
-				print tolower($7) ":" $6
-				if (++count == 8) exit
-			}
-		}'
-}
-
 download_probe_redirect() {
 	local metrics location
 	metrics=$(curl -q -g -4 -s --noproxy '*' --connect-timeout 2 --max-time 2 \
@@ -110,6 +99,7 @@ download_diagnostics() (
 		cdn_host=$source_host
 	fi
 
+	. "$DATA/dns-compat.sh"
 	detect_nslookup
 	dns_ip=$(dns_lookup_a "$source_host." "$resolver" | while read -r answer; do
 		if ipv4 "$answer"; then printf '%s\n' "$answer"; break; fi
@@ -120,7 +110,7 @@ download_diagnostics() (
 		while read -r srv_host target srv_port; do
 			checked=$((checked + 1))
 			expected="$target:$srv_port"
-			received=$(download_dns_srv "$srv_host" "$resolver")
+			received=$(dns_lookup_srv "$srv_host." "$resolver")
 			if printf '%s\n' "$received" | grep -Fxq "$expected"; then
 				matched=$((matched + 1))
 			else

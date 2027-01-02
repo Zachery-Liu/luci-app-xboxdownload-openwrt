@@ -1,6 +1,9 @@
 #!/bin/sh
 
 . /usr/share/xboxdownload_openwrt/common.sh
+. "$DATA/dns-compat.sh"
+. "$DATA/dns-health.sh"
+. "$DATA/dns-profiles.sh"
 
 DNS_PORT=${9:-$DNS_PORT}
 HTTP_PORT=${10:-$HTTP_PORT}
@@ -20,13 +23,15 @@ active_upstream=$preferred_upstream
 active_upstream_state=normal
 local_dns="127.0.0.1:$DNS_PORT"
 local_dns6=${5:-}
+# Read by forwarding_ready in dns-health.sh.
+# shellcheck disable=SC2034
 probe_domain=${6:-}
+forwarding_host=''
 use_default_upstream=${7:-1}
 dns_log_mode=${8:-http}
 supervisor_pid=$$
 failure='A download service stopped; system DNS restored'
 http_probe_failure="Local HTTP 302 probe failed (TCP port $HTTP_PORT)"
-last_profile_errors=
 
 current_token() {
 	[ "$(cat "$RUNDIR/instance" 2>/dev/null)" = "$token" ]
@@ -150,175 +155,18 @@ guard_listeners() (
 ) 7>"$LISTENER_LOCK"
 
 local_dns_ready() {
-	local address6=${local_dns6%\]:*}
 	dns_probe_stage='listener startup'
 	[ -e "$lease.started" ] || return 1
-	dns_probe_stage='IPv4 UDP'
-	dns_probe "$lan_ip:$DNS_PORT" || return 1
-	dns_probe_stage='IPv6 UDP'
-	[ -z "$local_dns6" ] || dns_probe "$local_dns6" || return 1
-	dns_probe_stage='IPv4 TCP'
-	dns_tcp_probe "$lan_ip" || return 1
-	dns_probe_stage='IPv6 TCP'
-	[ -z "$local_dns6" ] || dns_tcp_probe "${address6#\[}"
+	probe_dns_listeners "$lan_ip" "$DNS_PORT" "$local_dns6"
 }
 
 log_default_dns_failure() {
 	diagnostic_log "$token" event "Default DNS check failed on port $DNS_PORT ($dns_probe_stage)"
 }
 
-# Send a length-prefixed A query for the local health record over TCP.
-dns_tcp_probe() {
-	local label=${HEALTH_HOST%%.*} suffix=${HEALTH_HOST#*.}
-	# Header (12), encoded name (two extra bytes), type and class (4).
-	local query_size=$((18 + ${#HEALTH_HOST}))
-	{
-		printf '\000%b\130\104\001\000\000\001\000\000\000\000\000\000' \
-			"$(printf '\\0%03o' "$query_size")"
-		printf '%b%s%b%s\000\000\001\000\001' \
-			"$(printf '\\0%03o' "${#label}")" "$label" "$(printf '\\0%03o' "${#suffix}")" "$suffix"
-		sleep 1
-	} | read_tcp_response "$1" "${2:-$DNS_PORT}" 3<&0 | hexdump -v -e '1/1 "%u\n"' |
-		awk -v ip="$lan_ip" -v question_end="$((query_size + 2))" '
-			{ b[NR] = $1 }
-			END {
-				if (NR != 2 + 256*b[1] + b[2] || b[3] != 88 || b[4] != 68 ||
-				    b[5] < 128 || b[6] % 16 != 0 || b[7] != 0 || b[8] != 1 ||
-				    b[9] != 0 || b[10] != 1) exit 1
-				# Skip the answer name, either a sequence of labels or a compression pointer.
-				p = question_end + 1
-				while (p <= NR && b[p] > 0 && b[p] <= 63) p += b[p] + 1
-				p += b[p] >= 192 ? 2 : 1
-				if (p + 13 > NR || b[p] != 0 || b[p+1] != 1 || b[p+2] != 0 ||
-				    b[p+3] != 1 || b[p+8] != 0 || b[p+9] != 4) exit 1
-				exit (sprintf("%d.%d.%d.%d", b[p+10], b[p+11], b[p+12], b[p+13]) != ip)
-			}'
-}
-
-public_dns_answer() {
-	local address
-	dns_lookup_a "$1" "$2" |
-		{
-			while read -r address; do
-				public_ipv4 "$address" && exit 0
-			done
-			exit 1
-		}
-}
-
-forwarding_ready() {
-	local host
-	if [ -n "$probe_domain" ]; then
-		host="${probe_domain%.}."
-		if public_dns_answer "$host" "$1"; then
-			forwarding_host=$host
-			return 0
-		fi
-	fi
-	# Accept a public A answer from any of several independent DNS zones.
-	for host in www.baidu.com. www.microsoft.com. www.cloudflare.com.; do
-		if public_dns_answer "$host" "$1"; then
-			forwarding_host=$host
-			return 0
-		fi
-	done
-	return 1
-}
-
 forwarding_through_plugin() {
 	public_dns_answer "$1" "$local_dns" &&
 		{ [ -z "$local_dns6" ] || public_dns_answer "$1" "$local_dns6"; }
-}
-
-reload_profile() {
-	local port=$1 target=$2 pid
-	current_instance || return 1
-	pid=$(cat "$RUNDIR/dnsmasq.$port.pid" 2>/dev/null) || return 1
-	write_upstream "$target" "$UPSTREAM_DIR/$port.conf" && kill -HUP "$pid" 2>/dev/null
-}
-
-check_dns_profile() {
-	local port=$1 address=$2 policy=$3 preferred=$4 target previous server="127.0.0.1:$1" server6='' address6
-	profile_error='local IPv4 UDP probe failed'
-	dns_probe "$lan_ip:$port" || return 1
-	profile_error='local IPv4 TCP probe failed'
-	dns_tcp_probe "$lan_ip" "$port" || return 1
-	if [ "$policy" = dns ]; then
-		server6=${local_dns6%:*}:$port
-		address6=${server6%\]:*}
-		profile_error='local IPv6 UDP probe failed'
-		dns_probe "$server6" || return 1
-		profile_error='local IPv6 TCP probe failed'
-		dns_tcp_probe "${address6#\[}" "$port" || return 1
-	fi
-	case "$preferred" in
-		inherit|system)
-			profile_error='IPv4 ordinary-domain forwarding probe failed'
-			forwarding_ready "$server" || return 1
-			;;
-		*)
-			profile_error='no working upstream for ordinary-domain queries'
-			target=$preferred
-			if ! forwarding_ready "$target"; then
-				target=$lan_ip
-				if ! forwarding_ready "$target"; then
-					target=$active_upstream
-					[ "$target" != "$lan_ip" ] && forwarding_ready "$target" || return 1
-				fi
-			fi
-		previous=$(cat "$UPSTREAM_DIR/$port.conf" 2>/dev/null)
-		if [ "$previous" != "nameserver $target" ]; then
-				profile_error='could not reload the upstream resolver'
-				with_service_lock reload_profile "$port" "$target" || return 1
-			if [ "$target" = "$lan_ip" ]; then
-					increment_stat dns-fallback || diagnostic_log "$token" event 'Could not record DNS fallback'
-					diagnostic_log "$token" event "Device DNS for $address on port $port fell back to system DNS"
-			elif [ "$target" = "$preferred" ] && [ "$previous" = "nameserver $lan_ip" ]; then
-					diagnostic_log "$token" event "Device DNS for $address on port $port restored its custom upstream"
-			fi
-				sleep 1
-			fi
-			profile_error='IPv4 ordinary-domain forwarding probe failed'
-			public_dns_answer "$forwarding_host" "$server" || return 1
-			;;
-	esac
-	profile_error='IPv6 ordinary-domain forwarding probe failed'
-	[ -z "$server6" ] || public_dns_answer "$forwarding_host" "$server6"
-}
-
-probe_dns_profiles() {
-	local port address _mac policy preferred workers='' worker failed=0 profile_error
-	[ -s "$DNS_PROFILES" ] || return 0
-	while read -r port address _mac policy preferred; do
-		(
-			check_dns_profile "$port" "$address" "$policy" "$preferred" >/dev/null && exit 0
-			printf 'Device DNS for %s on port %s: %s\n' "$address" "$port" "$profile_error"
-			exit 1
-		) &
-		workers="$workers $!"
-	done < "$DNS_PROFILES"
-	for worker in $workers; do
-		wait "$worker" || failed=1
-	done
-	[ "$failed" = 0 ]
-}
-
-check_dns_profiles() {
-	local errors message
-	if errors=$(probe_dns_profiles 9>&-); then
-		last_profile_errors=
-		return 0
-	fi
-	errors=$(printf '%s\n' "$errors" | LC_ALL=C sort)
-	if [ "$errors" != "$last_profile_errors" ]; then
-		while IFS= read -r message; do
-			diagnostic_log "$token" event "$message"
-		done <<-EOF
-			$errors
-		EOF
-		last_profile_errors=$errors
-	fi
-	return 1
 }
 
 reload_upstream_locked() {
@@ -756,7 +604,7 @@ flock -x 9 && with_service_lock prepare_supervisor || exit 1
 guard_pid=$!
 
 detect_nslookup
-# Set by detect_nslookup in common.sh.
+# Set by detect_nslookup in dns-compat.sh.
 # shellcheck disable=SC2154
 diagnostic_log "$token" event "BusyBox nslookup options: $nslookup_style"
 for attempt in 1 2 3; do

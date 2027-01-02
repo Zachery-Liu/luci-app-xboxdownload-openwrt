@@ -23,8 +23,9 @@ sed -e "s/'require $assets\./'require $asset_path./" -e "s|'$assets/|'$asset_pat
 	"$resources/view/$assets.js" > "$resources/view/$asset_path.js"
 rm "$resources/view/$assets.js"
 mv "$resources/$assets" "$resources/$asset_path"
-sed -i "s/\"path\": \"$assets\"/\"path\": \"$asset_path\"/" \
-	"$stage/usr/share/luci/menu.d/luci-app-$assets.json"
+menu="$stage/usr/share/luci/menu.d/luci-app-$assets.json"
+sed "s/\"path\": \"$assets\"/\"path\": \"$asset_path\"/" "$menu" > "$menu.new"
+mv "$menu.new" "$menu"
 
 data="$stage/usr/share/$assets"
 # The notice runs on the private HTTP listener and cannot fetch LuCI resources.

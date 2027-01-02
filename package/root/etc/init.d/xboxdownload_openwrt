@@ -15,6 +15,7 @@ prepare_https_origins() {
 			return ;;
 		aliases) alias_pool > "$RUNDIR/lan-pool" || return 1 ;;
 	esac
+	. "$DATA/dns-compat.sh"
 	resolve_https_origins /dev/null "$lan_ip" "$upstream" > "$HTTPS_ORIGINS"
 }
 
