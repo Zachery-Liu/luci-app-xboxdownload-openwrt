@@ -42,7 +42,7 @@ jobs:
 
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       ROOTFS_ARCHIVE: openwrt-25.12.6-x86-64-generic-targz-rootfs.tar.gz
       ROOTFS_SHA256: d09cb68dd78a7f7b1c4ed788ad42162e07ec094b20f66b382cd4f91c9443970f
