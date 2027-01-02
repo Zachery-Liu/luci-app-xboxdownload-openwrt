@@ -181,11 +181,7 @@ function diagnosticSummary(detail) {
 		const device = /device DNS for (\S+)/.exec(endpoint)?.[1];
 		const location = [device, port && `端口 ${port}`].filter(Boolean).join('，');
 		const header = `${component} 监听进程退出（${location}，退出码 ${status}）。`;
-		if (/address already in use/i.test(detail)) return header + '端口已被占用。';
-		if (/permission denied/i.test(detail)) return header + '权限不足。';
-		if (/cannot assign requested address/i.test(detail)) return header + '监听地址不可用。';
-		const cause = lines[lines.indexOf(listener[0]) + 1];
-		return header + (cause && cause !== 'No listener error output' ? cause : '进程未输出具体原因。');
+		return header;
 	}
 	const cause = lines.find(line => /(?:error|failed|invalid|bad option|cannot|denied|no such|timed out|emerg|nslookup:)/i.test(line));
 	if (cause) return cause.trim();
@@ -224,7 +220,11 @@ function diagnosticButton(reply, message) {
 		close.addEventListener('click', () => ui.hideModal());
 		ui.showModal('错误详情', [output, E('div', { class: 'xb-row' }, [copy, save, close])]);
 	});
-	return E('div', {}, [E('p', {}, [diagnosticSummary(detail)]), button]);
+	const summary = E('p', {}, [diagnosticSummary(detail)]);
+	const original = E('pre', { class: 'xb-error-detail' });
+	original.textContent = [reply.diagnostic, reply.rollback_diagnostic &&
+		'恢复原设置时的错误\n' + reply.rollback_diagnostic].filter(Boolean).join('\n\n');
+	return E('div', {}, [summary, original, button]);
 }
 
 function showReadonlyValues(container, values) {
